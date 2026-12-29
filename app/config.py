@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -77,6 +78,13 @@ class Settings(BaseSettings):
 
     # Internal: allow localhost targets ONLY in automated unit tests
     allow_private_urls_for_testing: bool = False
+
+    @field_validator("google_sheet_id", mode="before")
+    @classmethod
+    def normalize_sheet_id(cls, value: str) -> str:
+        raw = (value or "").strip()
+        match = re.match(r"https://docs[.]google[.]com/spreadsheets/d/([a-zA-Z0-9_-]+)", raw)
+        return match.group(1) if match else raw
 
     @field_validator("database_url", mode="before")
     @classmethod

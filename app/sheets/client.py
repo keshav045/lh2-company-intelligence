@@ -276,6 +276,7 @@ class GoogleSheetsClient:
 
         creds = Credentials.from_service_account_info(info, scopes=SCOPES)
         gc = gspread.authorize(creds)
+        gc.set_timeout((5, 20))
         spreadsheet = _with_sheets_retry(lambda: gc.open_by_key(self.settings.google_sheet_id.strip()))
         ws_name = self.settings.google_sheet_worksheet.strip()
         # Never silently write to a different tab when the configured one is missing.

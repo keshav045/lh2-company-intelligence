@@ -26,21 +26,23 @@ concurrency:
 jobs:
   trigger-pipeline:
     name: Wake App & Trigger Autonomous Run
+    if: vars.APP_BASE_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 24
     env:
-      APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
+      APP_BASE_URL: ${{ vars.APP_BASE_URL }}
       TRIGGER_API_KEY: ${{ secrets.TRIGGER_API_KEY }}
       FORCE_RUN: ${{ inputs.force || 'false' }}
     steps:
-      - name: Validate required secrets
+      - name: Validate destination
+        shell: bash
         run: |
-          if [ -z "$APP_BASE_URL" ]; then
-            echo "::error::APP_BASE_URL repository secret is not set. Add your deployed URL (e.g. https://your-app.onrender.com)."
+          if [[ ! "$APP_BASE_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]]; then
+            echo "::error::APP_BASE_URL must be an HTTPS origin."
             exit 1
           fi
-          if [ -z "$TRIGGER_API_KEY" ]; then
-            echo "::error::TRIGGER_API_KEY repository secret is not set."
+          if [[ "$FORCE_RUN" == "true" && -z "$TRIGGER_API_KEY" ]]; then
+            echo "::error::Forced runs require a private trigger key."
             exit 1
           fi
 
@@ -70,10 +72,14 @@ jobs:
           fi
 
           echo "Triggering pipeline run..."
-          HTTP_CODE=$(curl -sS -o /tmp/trigger.json -w "%{http_code}" \
+          AUTH=()
+          if [[ -n "$TRIGGER_API_KEY" ]]; then
+            AUTH=(-H "X-Trigger-Key: $TRIGGER_API_KEY")
+          fi
+          HTTP_CODE=$(curl -sS --max-time 30 -o /tmp/trigger.json -w "%{http_code}" \
             -X POST "${BASE}/api/runs/trigger" \
             -H "Content-Type: application/json" \
-            -H "X-Trigger-Key: ${TRIGGER_API_KEY}" \
+            "${AUTH[@]}" \
             -H "X-Trigger-Source: github_actions" \
             -d "{\"force\": ${FORCE_RUN}, \"retry_failed\": true}")
 
@@ -81,6 +87,10 @@ jobs:
           echo "Received trigger response"
           echo ""
 
+          if [ "$HTTP_CODE" -eq 429 ]; then
+            echo "::notice::Another recent trigger is in the public cooldown period."
+            exit 0
+          fi
           if [ "$HTTP_CODE" -eq 409 ]; then
             echo "A pipeline run is already in progress (likely internal scheduler). Exiting cleanly."
             echo "### LH2 Pipeline Cron" >> "$GITHUB_STEP_SUMMARY"

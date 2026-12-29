@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import select
-from tests.test_sheets_sync import FakeWorksheet
 
 from app.config import Settings
 from app.db import acquire_pipeline_lock, release_pipeline_lock, session_scope
@@ -13,6 +12,7 @@ from app.models import Company, Signal, Verdict
 from app.pipeline.orchestrator import RunAlreadyInProgressError, run_pipeline
 from app.schemas import EvidenceItem, VerifiedVerdict
 from app.sheets.client import GoogleSheetsClient
+from tests.test_sheets_sync import FakeWorksheet
 
 
 def _fake_signals(ctx: CompanyContext, _settings: Settings) -> list[SignalResult]:

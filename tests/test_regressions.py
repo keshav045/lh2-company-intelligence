@@ -274,3 +274,10 @@ async def test_groq_invalid_json_retries_once(monkeypatch):
     assert formats == ["json_schema", None]
     with pytest.raises(ValueError):
         providers._parse_draft(raw)
+
+
+def test_sheet_configuration_accepts_full_link(test_settings):
+    from app.config import Settings
+
+    settings = Settings(google_sheet_id="https://docs.google.com/spreadsheets/d/Sheet_ID-123/edit#gid=1")
+    assert settings.google_sheet_id == "Sheet_ID-123"
