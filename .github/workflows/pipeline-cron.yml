@@ -58,7 +58,7 @@ jobs:
             if curl -fsS --max-time 15 "${BASE}/api/health" > /tmp/health.json; then
               HEALTH_OK=1
               echo "Service healthy on attempt ${attempt}."
-              python3 -c 'import json; h=json.load(open("/tmp/health.json")); assert h["sheets"]["configured"] and h["llm"]["ready"], "Set server Sheets and LLM credentials"'
+              python3 -c 'import json; h=json.load(open("/tmp/health.json")); assert (h["sheets"]["configured"] or h.get("demo_csv")) and h["llm"]["ready"], "Configure the data source and LLM"'
               echo ""
               break
             fi
@@ -121,6 +121,7 @@ jobs:
           import json
           d = json.load(open("/tmp/run_status.json"))
           print("### LH2 Autonomous Pipeline Run")
+          print("Source: " + ("local CSV demo" if d["metadata_json"].get("demo_csv") else "Google Sheets"))
           print("")
           print("| Field | Value |")
           print("|---|---|")

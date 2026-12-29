@@ -123,6 +123,7 @@ async def health_check(
         "timestamp": datetime.now(UTC).isoformat(),
         "database": {"ok": db_ok, "dialect": settings.db_dialect, "detail": db_detail},
         "playwright": {"installed": playwright_installed, "browser_mode": settings.browser_mode},
+        "demo_csv": settings.demo_csv_enabled,
         "sheets": {
             "configured": settings.sheets_configured,
             "worksheet": settings.google_sheet_worksheet,
@@ -532,6 +533,18 @@ async def refresh_company_endpoint(
         "run_id": run_id,
         "company": detail.model_dump(),
     }
+
+
+@router.get("/demo/worksheet")
+async def demo_worksheet(settings: Settings = Depends(get_settings)) -> list[list[str]]:
+    """Show the saved demonstration rows. This never reads the Google Sheet."""
+    if not settings.demo_csv_enabled:
+        raise HTTPException(status_code=404, detail="Local CSV demo is disabled.")
+    from pathlib import Path
+
+    from app.sheets.csv_demo import DemoWorksheet
+
+    return await asyncio.to_thread(DemoWorksheet(Path("data/demo_companies.csv")).get_all_values)
 
 
 @router.get("/sheets/status")

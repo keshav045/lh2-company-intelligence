@@ -1,0 +1,12 @@
+# Optional local override. Set GOOGLE_SERVICE_ACCOUNT_FILE to a host file.
+services:
+  app:
+    environment:
+      GOOGLE_SERVICE_ACCOUNT_FILE: /run/secrets/google-service-account.json
+    volumes:
+      - type: bind
+        source: "${GOOGLE_SERVICE_ACCOUNT_FILE:?Set the local JSON key file path in .env}"
+        target: /run/secrets/google-service-account.json
+        read_only: true
+        bind:
+          create_host_path: false

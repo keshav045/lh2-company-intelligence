@@ -26,6 +26,7 @@ from app.sheets.client import (
     SheetInputRow,
     SheetWriteBack,
     format_evidence_for_sheet,
+    pipeline_source,
 )
 from app.utils.normalize import (
     build_canonical_key,
@@ -224,7 +225,7 @@ async def run_pipeline(
     if not acquired:
         raise RunAlreadyInProgressError(active_run_id)
 
-    sheets = sheets_client or GoogleSheetsClient(settings)
+    sheets = sheets_client or pipeline_source(settings)
     errors: list[str] = []
     seen = processed = skipped = succeeded = failed = dupes = sheet_updated = 0
     writebacks: list[SheetWriteBack] = []
@@ -235,7 +236,7 @@ async def run_pipeline(
     force_flag_by_company_id: dict[str, bool] = {}
 
     try:
-        _create_run_record(rid, trigger_type, {"force": force, "sheets_configured": sheets.is_configured})
+        _create_run_record(rid, trigger_type, {"force": force, "sheets_configured": settings.sheets_configured, "demo_csv": settings.demo_csv_enabled})
         # Step 1: Source from Google Sheets (if configured)
         if sheets.is_configured:
             try:
@@ -281,7 +282,7 @@ async def run_pipeline(
                                 website_url=srow.website_url,
                                 domain=extract_domain(srow.website_url),
                                 notes=srow.notes,
-                                source="sheet",
+                                source="demo_csv" if settings.demo_csv_enabled else "sheet",
                                 sheet_row_number=srow.row_number,
                                 content_hash=srow.content_hash,
                                 status="pending",
@@ -292,6 +293,7 @@ async def run_pipeline(
                         else:
                             cid = existing.id
                             existing.sheet_row_number = srow.row_number
+                            existing.source = "demo_csv" if settings.demo_csv_enabled else "sheet"
                             changed = existing.content_hash != srow.content_hash
                             if changed:
                                 existing.name = srow.name
@@ -328,7 +330,7 @@ async def run_pipeline(
                             force_flag_by_company_id[cid] = True
 
             except Exception as exc:
-                err_msg = f"Google Sheets read failed: {truncate(str(exc), 280)}"
+                err_msg = f"Worksheet read failed: {truncate(str(exc), 280)}"
                 logger.warning(err_msg)
                 errors.append(err_msg)
 
@@ -410,7 +412,7 @@ async def run_pipeline(
                             .values(synced_to_sheet_at=now)
                         )
             except Exception as exc:
-                err_msg = f"Google Sheets write-back failed: {truncate(str(exc), 280)}"
+                err_msg = f"Worksheet write-back failed: {truncate(str(exc), 280)}"
                 logger.warning(err_msg)
                 errors.append(err_msg)
 
@@ -539,7 +541,7 @@ async def analyze_single_company(
         )
 
         sheet_updated = 0
-        sheets = sheets_client or GoogleSheetsClient(settings)
+        sheets = sheets_client or pipeline_source(settings)
         if ok and saved_verdict is not None and row_num is not None and sheets.is_configured:
             try:
                 rows = await asyncio.to_thread(sheets.read_company_rows)

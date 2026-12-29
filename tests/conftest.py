@@ -20,6 +20,7 @@ def test_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[
     db_url = f"sqlite:///{db_file.as_posix()}"
 
     monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("LOCAL_DEMO_CSV", "false")
     monkeypatch.setenv("DATABASE_URL", db_url)
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
     monkeypatch.setenv("GOOGLE_SHEET_ID", "")

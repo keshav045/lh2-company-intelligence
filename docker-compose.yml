@@ -34,7 +34,10 @@ services:
       SCHEDULER_ENABLED: "${SCHEDULER_ENABLED:-true}"
     ports:
       - "127.0.0.1:8018:8000"
+    volumes:
+      - demodata:/app/data
     shm_size: "256mb"
 
 volumes:
   pgdata:
+  demodata:

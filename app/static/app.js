@@ -99,10 +99,10 @@
     try {
       const h = await apiFetch("/api/health");
       const ok = h.status === "ok" && h.database && h.database.ok;
-      const configured = h.llm?.ready && h.sheets?.configured;
+      const configured = h.llm?.ready && (h.sheets?.configured || h.demo_csv);
       badge.className = `status-pill ${ok && configured ? "status-ok" : "status-warn"}`;
       badge.textContent = !ok ? "Degraded" : !h.llm?.ready ? "LLM setup needed" :
-        !h.sheets?.configured ? "Sheet setup needed" : "Ready";
+        h.demo_csv ? "Local CSV demo" : !h.sheets?.configured ? "Sheet setup needed" : "Ready";
 
       document.getElementById("meta-db").textContent = h.database?.dialect || "unknown";
       document.getElementById("meta-browser").textContent = h.playwright?.installed
@@ -116,7 +116,15 @@
 
       const sheetLink = document.getElementById("sheet-link");
       const sheetHref = safeUrl(h.sheets?.sheet_url);
-      if (sheetHref) {
+      document.getElementById("source-help").textContent = h.demo_csv
+        ? "This demo reads and updates a local CSV. Run the pipeline to process the starter companies, or analyze a company below."
+        : "Add companies to the Google Sheet or analyze one below. Inspect a verdict to review its evidence.";
+      if (h.demo_csv) {
+        sheetLink.href = "/api/demo/worksheet";
+        sheetLink.textContent = "Demo rows ↗";
+        sheetLink.classList.remove("hidden");
+      } else if (sheetHref) {
+        sheetLink.textContent = "Google Sheet ↗";
         sheetLink.href = sheetHref;
         sheetLink.classList.remove("hidden");
       } else {
@@ -125,8 +133,8 @@
 
       const runBtn = document.getElementById("run-pipeline-btn");
       if (!state.pollTimer) {
-        runBtn.disabled = !h.sheets?.configured || h.require_trigger_key;
-        runBtn.title = !h.sheets?.configured ? "Configure the Google Sheet to run a batch." :
+        runBtn.disabled = !configured || h.require_trigger_key;
+        runBtn.title = !configured ? "Configure a data source and LLM to run a batch." :
           h.require_trigger_key ? "Use the API with the trigger key." : "";
       }
       if (h.active_run_id && !state.pollTimer) {
@@ -188,7 +196,7 @@
             el("td", {
               colSpan: 9,
               className: "empty-cell",
-              text: "No companies yet. Add rows to your Google Sheet or analyze a company above.",
+              text: "No companies found. Try a different filter or run an analysis.",
             }),
           ])
         );
@@ -275,7 +283,7 @@
         tbody.appendChild(
           el("tr", {}, [
             el("td", { className: "mono", text: r.id.slice(0, 8) }),
-            el("td", { text: fmtLabel(r.trigger_type) }),
+            el("td", { text: fmtLabel(r.trigger_type) + (r.metadata_json?.demo_csv ? " (CSV)" : "") }),
             el("td", {}, [el("span", { className: `badge badge-${r.status}`, text: fmtLabel(r.status) })]),
             el("td", { className: "mono", text: String(r.companies_seen) }),
             el("td", { className: "mono", text: String(r.companies_processed) }),
@@ -375,7 +383,7 @@
       );
     }
     meta.appendChild(el("span", { text: `Source: ${detail.source}` }));
-    if (detail.sheet_row_number) meta.appendChild(el("span", { text: `Sheet row #${detail.sheet_row_number}` }));
+    if (detail.sheet_row_number) meta.appendChild(el("span", { text: `${detail.source === "demo_csv" ? "CSV" : "Sheet"} row #${detail.sheet_row_number}` }));
     if (detail.last_synced_at) meta.appendChild(el("span", { text: `Synced: ${fmtDate(detail.last_synced_at)}` }));
 
     const body = document.getElementById("drawer-body");
@@ -567,7 +575,7 @@
           btn.textContent = "Run Pipeline";
           const kind = run.status === "completed" ? "success" : "error";
           showBanner(
-            `Run ${run.id.slice(0, 8)} ${run.status}: processed ${run.companies_processed}, succeeded ${run.companies_succeeded}, failed ${run.companies_failed}, sheet rows updated ${run.sheet_rows_updated}.`,
+            `Run ${run.id.slice(0, 8)} ${run.status}: processed ${run.companies_processed}, succeeded ${run.companies_succeeded}, failed ${run.companies_failed}, rows updated ${run.sheet_rows_updated}.`,
             kind
           );
           refreshAll();
@@ -611,7 +619,7 @@
         headers: { "X-Trigger-Source": "dashboard" },
         body: JSON.stringify({ force: false, retry_failed: true }),
       });
-      showBanner(`Pipeline run ${res.run_id.slice(0, 8)} queued. Syncing Google Sheet and enriching companies…`);
+      showBanner(`Pipeline run ${res.run_id.slice(0, 8)} queued. Reading company rows and collecting evidence…`);
       startPollingRun(res.run_id);
     } catch (err) {
       showBanner(err.message, "error");

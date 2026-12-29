@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from app.config import Settings
@@ -364,3 +365,11 @@ class GoogleSheetsClient:
             return True, "ok"
         except Exception as exc:
             return False, truncate(str(exc), 180)
+
+def pipeline_source(settings: Settings) -> GoogleSheetsClient:
+    """Explicit local demo uses the same parser and managed cells as live Google Sheets."""
+    if settings.demo_csv_enabled:
+        from app.sheets.csv_demo import DemoWorksheet
+
+        return GoogleSheetsClient(settings, worksheet=DemoWorksheet(Path("data/demo_companies.csv")))
+    return GoogleSheetsClient(settings)

@@ -281,3 +281,41 @@ def test_sheet_configuration_accepts_full_link(test_settings):
 
     settings = Settings(google_sheet_id="https://docs.google.com/spreadsheets/d/Sheet_ID-123/edit#gid=1")
     assert settings.google_sheet_id == "Sheet_ID-123"
+
+
+async def test_csv_demo_round_trip_fresh_append_and_google_priority(test_settings, tmp_path, monkeypatch):
+    import csv
+
+    from app.sheets.client import pipeline_source
+
+    monkeypatch.chdir(tmp_path)
+    cfg = test_settings.model_copy(update={"local_demo_csv": True})
+    assert not cfg.sheets_configured and cfg.demo_csv_enabled
+    assert not cfg.model_copy(update={"google_sheet_id": "not-ready"}).demo_csv_enabled
+    source = pipeline_source(cfg)
+    assert len(source.read_company_rows()) == 8
+    judge, calls = _make_fake_judge()
+
+    async def enrich(ctx, settings):
+        return _fake_signals(ctx, settings)
+
+    async def run():
+        return await run_pipeline(cfg, judge_fn=judge, enrich_fn=enrich)
+
+    result = await run()
+    assert result["status"] == "completed"
+    assert result["sheet_rows_updated"] == 8
+    assert result["duplicates_detected"] == 1
+    assert len(calls) == 7
+    assert (await run())["sheet_rows_updated"] == 0
+    path = tmp_path / "data" / "demo_companies.csv"
+    with path.open("a", newline="", encoding="utf-8") as target:
+        csv.writer(target).writerow(["Fresh new company", "https://fresh.example", "extra", ""])
+    result = await run()
+    assert result["companies_processed"] == result["sheet_rows_updated"] == 1
+    assert source.read_company_rows()[-1].existing_fit_call == "STRONG_FIT"
+    assert calls[-1] == "Fresh new company"
+
+
+def test_demo_route_disabled_by_default(client):
+    assert client.get("/api/demo/worksheet").status_code == 404

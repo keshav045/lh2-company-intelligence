@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/lh2_intel.db"
 
     # Google Sheets
+    local_demo_csv: bool = False
     google_sheet_id: str = ""
     google_sheet_worksheet: str = "Sheet1"
     google_service_account_json: str = ""
@@ -106,6 +107,14 @@ class Settings(BaseSettings):
         if self.database_url.startswith("sqlite"):
             return "sqlite"
         return self.database_url.split(":", 1)[0]
+
+    @property
+    def demo_csv_enabled(self) -> bool:
+        # Partial or invalid Google configuration should surface a setup error.
+        return self.local_demo_csv and not any((
+            self.google_sheet_id.strip(), self.google_service_account_json.strip(),
+            self.google_service_account_file.strip(),
+        ))
 
     @property
     def google_sheet_url(self) -> str | None:

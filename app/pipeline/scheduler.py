@@ -23,7 +23,7 @@ class PipelineScheduler:
         self._scheduler: AsyncIOScheduler | None = None
 
     async def _tick(self) -> None:
-        if not self.settings.sheets_configured:
+        if not (self.settings.sheets_configured or self.settings.demo_csv_enabled):
             return
         try:
             await run_pipeline(self.settings, trigger_type="scheduler", force=False, retry_failed=True)

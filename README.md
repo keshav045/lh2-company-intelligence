@@ -127,12 +127,24 @@ python -m uvicorn app.api.main:app --host 127.0.0.1 --port 8018
 
 Python defaults to a file-backed SQLite database under `data/`. For Linux hosts missing Chromium libraries add `--with-deps` to the Playwright installation. The automated tests use a temporary database, in-memory worksheet fixtures and real Chromium for local pages. They do not require live accounts. Run an actual analysis with `python -m app.cli analyze --name "Hugging Face" --url https://huggingface.co`.
 
+## Run the sample CSV locally
+
+Set `LOCAL_DEMO_CSV=true` with the Google Sheet ID and both credential settings empty. Compose persists the sample in the `demodata` volume at `/app/data/demo_companies.csv`. The first poll copies the bundled CSV. Later polls use the saved rows and results. Choose **Run Pipeline** and open **Demo rows** to inspect the data. The badge says **Local CSV demo**, and `/api/sheets/status` stays disconnected. This mode exercises the normal Chromium, API, LLM, persistence and scheduling logic without proving Google access.
+
+Setting a Google Sheet ID or either credential setting disables the CSV mode. After configuring Google, recreate the app container and verify the live connection. No demo CSV contents are automatically uploaded to Google.
+
+To use a local service account file with Docker, set `GOOGLE_SERVICE_ACCOUNT_FILE` to its absolute path on the host (use forward slashes on Windows). Leave `GOOGLE_SERVICE_ACCOUNT_JSON` empty. The optional Compose override binds only that file, read-only, into the app.
+
+```bash
+docker compose -p lh2intel -f docker-compose.yml -f docker-compose.key-file.yml up -d --build --wait
+```
+
 ## Connect a demonstration Sheet
 
 1. Enable the Google Sheets API in your Google Cloud project. Create a dedicated service account and keep its JSON key outside the repository.
 2. Create a Google Sheet and import [the starter CSV](scripts/sample_sheet_companies.csv). Use a tab named `Sheet1` or configure the exact tab name in `GOOGLE_SHEET_WORKSHEET`. Set `GOOGLE_SHEET_ID` to the spreadsheet ID from its URL.
 3. Share **only that Sheet** with the service account's `client_email` as Editor. Give the intended reviewers Editor access separately. Use public company information only. The dashboard displays companies, notes, evidence, and the Sheet link.
-4. For native Python, `GOOGLE_SERVICE_ACCOUNT_FILE` can point to the JSON key. For Docker and hosting, set `GOOGLE_SERVICE_ACCOUNT_JSON` to the single-line base64 encoding of the JSON file. Base64 is sensitive just like the original. Never paste it into a ticket or README.
+4. For native Python, `GOOGLE_SERVICE_ACCOUNT_FILE` can point to the JSON key. For Docker without the key-file override or for hosting, set `GOOGLE_SERVICE_ACCOUNT_JSON` to the single-line base64 encoding of the JSON file. Base64 is sensitive just like the original. Never paste it into a ticket or README.
 5. Check `GET /api/sheets/status` for `connected: true`. Add a new company with a website and wait for a poll, or choose **Run Pipeline**. Verify the original row contains the reasoning, citations, confidence, and follow-up. Inspect that company on the dashboard and compare its run ID to the Sheet.
 6. Trigger a second run unchanged. Confirm the processed count is zero, then edit a note and verify a new verdict appears. Check **Pipeline Runs** for any errors.
 
@@ -147,6 +159,10 @@ Python defaults to a file-backed SQLite database under `data/`. For Linux hosts 
 ### Operational limits
 
 Chromium visits public pages and stops at challenges. A page can block automation or return a partial snapshot. Public account names may be ambiguous, and platform activity is a lead for review. Run untrusted browsing in an isolated environment with network egress controls. The free host can sleep and cold starts can delay scheduled work.
+
+## Demonstration guide
+
+See [the four-minute walkthrough](DEMO.md) for a live run, failure recovery checks, and a submission checklist.
 
 ## API Reference (Highlights)
 
