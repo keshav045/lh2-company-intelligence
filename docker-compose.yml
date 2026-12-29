@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lh2
+      POSTGRES_PASSWORD: lh2password
+      POSTGRES_DB: lh2_intel
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lh2 -d lh2_intel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://lh2:lh2password@db:5432/lh2_intel
+      PORT: "8000"
+      BROWSER_LOW_MEMORY_MODE: "true"
+      SCHEDULER_ENABLED: "${SCHEDULER_ENABLED:-true}"
+    ports:
+      - "127.0.0.1:8018:8000"
+    shm_size: "256mb"
+
+volumes:
+  pgdata:

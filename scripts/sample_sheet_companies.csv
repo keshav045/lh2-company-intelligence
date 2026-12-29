@@ -1,0 +1,9 @@
+Company Name,Website,Notes,Force Refresh
+Hugging Face,https://huggingface.co,Open-source AI model and dataset hub,
+Mistral AI,https://mistral.ai,Frontier open-weight and commercial LLM developer,
+Harvey,https://www.harvey.ai,Domain-specific legal AI platform,
+Scale AI,https://scale.com,AI data foundry and evaluations company,
+Linear,https://linear.app,Software product planning and issue tracker,
+Patagonia,https://www.patagonia.com,Outdoor apparel retail brand (control / weak fit),
+Unreachable Test Co,https://this-domain-does-not-exist-lh2-test.invalid,Fault-tolerance test row,
+Hugging Face Duplicate,https://www.huggingface.co,Should be flagged DUPLICATE without re-running,

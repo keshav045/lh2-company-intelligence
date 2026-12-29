@@ -1,0 +1,166 @@
+# LH2 Company Intelligence Agent
+
+An autonomous, fault-tolerant company-intelligence pipeline built for the **LH2 AI Labs — Founder's Office (Automation Intern)** application task.
+
+Companies enter through a Google Sheet. Without a restart, the pipeline discovers new or changed rows, enriches each company using **real Playwright headless Chromium automation** plus four independent keyless public APIs, stores raw audit trails in **PostgreSQL**, generates a **grounded structured verdict** with deterministic citation verification and confidence capping, and syncs the verdict back into the Google Sheet using Google Service Account authentication.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Sheet["Google Sheet\n(Source + Sync Back)"] -->|Poll / Service Account| Orch["Pipeline Orchestrator\n(Lease Lock + Dedup)"]
+    Cron["GitHub Actions Cron\n(every 30m)"] -->|POST /api/runs/trigger| API["FastAPI App + Dashboard\n(Docker Container)"]
+    Sched["APScheduler\n(in-app polling)"] --> Orch
+    UI["Web Dashboard\n& REST API"] --> API
+    API --> Orch
+
+    subgraph Enrich["Fault-Isolated Enrichers (5 independent signals)"]
+        S1["SIG-1: Playwright Chromium\n(public pages, SPA-aware, CAPTCHA-safe)"]
+        S2["SIG-2: Public ATS APIs\n(Greenhouse / Lever / Ashby)"]
+        S3["SIG-3: GitHub REST API\n(org, repos, ML/eval topics)"]
+        S4["SIG-4: Hugging Face Hub API\n(models, datasets, downloads)"]
+        S5["SIG-5: Hacker News Algolia API\n(launches & community mentions)"]
+    end
+
+    Orch --> S1
+    S1 -->|Discovered org & ATS links| S2 & S3 & S4 & S5
+    Enrich --> DB[("PostgreSQL\ncompanies · signals · verdicts\npipeline_runs · system_locks")]
+    DB --> Judge["LLM Judge\n(Gemini → Groq → OpenAI-compat)"]
+    Judge --> Verify["Deterministic Grounding Verifier\n(citation check + confidence caps)"]
+    Verify --> DB
+    Verify -->|Idempotent batch update| Sheet
+```
+
+---
+
+## What "Fit" Means (LH2 AI Labs Thesis)
+
+LH2 AI Labs builds specialized post-training data infrastructure, RL environments, evaluations, benchmarks, and expert-sourced / de-identified institutional datasets for frontier AI developers.
+
+Each company is evaluated on **two strategic tracks** and assigned one **fit call**:
+
+### Tracks
+| Track | Meaning |
+|---|---|
+| `DEMAND_BUYER` | Builds, trains, post-trains, or evaluates LLMs, foundation/vertical models, or autonomous agents that need RL environments, evals, or expert data. |
+| `DATA_PARTNER` | Holds proprietary non-public workflows, institutional corpora (clinical, legal, finance, engineering), or verified expert networks. |
+| `BOTH` | Strong evidence for both building AI models and holding unique domain data or expert supply. |
+| `NONE` | Neither track is supported by public evidence. |
+
+### Fit Calls
+| Verdict | Criteria |
+|---|---|
+| `STRONG_FIT` | Multiple independent signals corroborate active model/agent building, RL/eval/post-training hiring or releases, or deep proprietary domain data/expert pipelines. |
+| `MODERATE_FIT` | Real AI productization or data moat cues exist, but key proof points (custom training vs. thin API wrapper, data rights, active ML hiring) remain partial. |
+| `WEAK_FIT` | Evidence indicates a conventional business, retail brand, or SaaS/services product with minimal post-training data demand or unique data supply. |
+| `INSUFFICIENT_DATA` | Too few reachable public signals exist to support a defensible judgment. |
+
+### Evidence and confidence
+
+Each successful source supplies numbered passages. The LLM selects those passages and explains what they imply for LH2. The server resolves the IDs to original text and source URLs. It also accepts exact text found in that signal. It discards unsupported quotes and citations to failed sources. These checks verify attribution. Reviewers still need to judge whether an interpretation follows from the evidence.
+
+| Independent sources actually cited | Maximum confidence |
+|---|---|
+| None | 35, or 20 if no source succeeded |
+| One | 45 |
+| Two | 68 |
+| Three | 85 |
+| Four or more | 100 |
+
+A guessed account name alone does not count as independent confirmation. Strong fit needs at least two confirmed sources. A missing browser signal costs 12 points and each dropped citation costs 10 points. No surviving quotes means `INSUFFICIENT_DATA`. If no signal succeeds, the agent skips the LLM entirely and returns 15% confidence. A provider outage is an error that can be retried.
+
+### What happens on a rerun
+
+- The first row for a normalized domain wins. Without a website, a normalized name becomes the key. A duplicate gets a marker in its own row. The agent never appends verdict rows.
+- Editing the company name, URL or notes triggers a fresh analysis. Set **Force Refresh** to **TRUE** for a fresh run on unchanged inputs.
+- A failed Sheet write leaves the verdict in the database. The next poll retries that write without another model call. Rows are checked again before writing to reduce the risk of a verdict landing on a moved or edited company. Google Sheets does not provide an atomic compare-and-write here, so avoid sorting during an active run.
+- A database lease serializes scheduled and on-demand work. Unchanged rows skip processing. Failed companies can retry on the next poll. The oldest pending work runs first, subject to the batch limit.
+
+## Tool Choices & Why
+
+| Component | Choice | Rationale |
+|---|---|---|
+| **Runtime / API** | Python 3.11 + FastAPI | Async I/O for concurrent signal enrichment, native Pydantic v2 schema enforcement, automatic OpenAPI docs at `/docs`, single container serving both API and dashboard. |
+| **Browser Automation** | Playwright (headless Chromium) | Reliable modern SPA rendering, clean request interception (blocks images/fonts/media to cut memory on free tiers), and explicit JS DOM link harvesting to feed ATS/GitHub/HF enrichers. |
+| **Database** | PostgreSQL (Neon / Supabase free tier) | Real relational persistence with JSON columns for raw signals, foreign keys, unique `canonical_key` constraints for duplicate prevention, and a lease-based `system_locks` table preventing overlapping runs across scheduler and cron. SQLite is supported only for local quick tests. |
+| **LLM Judge** | Google Gemini (`google-genai`) + Groq fallback | Both support structured output. The deployment uses Groq by default. Configuring a second provider allows fallback during quota or validation errors. |
+| **Google Sheets Auth** | Service Account (`gspread`) | A dedicated identity can read and edit just the shared demonstration Sheet without an interactive login. |
+| **Signals** | ATS + GitHub + Hugging Face + HN Algolia | Four independent, keyless public APIs specifically relevant to AI builders and institutional data holders — zero paid enrichment APIs needed. |
+| **Dashboard UI** | Vanilla JS + CSS served by FastAPI | Zero Node build chain in the Docker image, instant cold loads, and strict DOM-only rendering (`textContent`, never `innerHTML`) so scraped web text cannot trigger XSS. |
+
+### What I Would Change Next
+1. **Separate Browser Worker Queue**: Move Playwright execution onto a dedicated worker (e.g., Celery/Arq/Redis or serverless browser runner) so the web API runs in <128 MB RAM while heavy Chromium jobs scale independently.
+2. **Alembic Migrations**: Replace startup `Base.metadata.create_all` with versioned Alembic migrations for safe production schema evolution.
+3. **Structured Observability**: Add OpenTelemetry traces, Prometheus metrics (per-signal latency/error rates, LLM token cost), and Slack/email alerting when a company flips from `MODERATE_FIT` to `STRONG_FIT`.
+4. **Richer Domain Signals**: Add public SEC/regulatory filings, arXiv paper authorship lookup (keyless API), and `robots.txt`/`llms.txt` crawling to deepen technical due diligence.
+5. **Human-in-the-Loop Feedback**: Let Founder's Office reviewers mark verdicts `Agree / Disagree` in the dashboard or Sheet to build an internal golden eval set for calibrating prompts and confidence thresholds (very meta for LH2 AI Labs).
+
+---
+
+## Run locally
+
+Copy `.env.example` to `.env` if it does not already exist. On Windows use `Copy-Item .env.example .env` for a new setup. Keep all credentials out of Git. Supply a free-plan `GROQ_API_KEY` for on-demand analyses. Alternatively configure Gemini or an OpenAI-compatible endpoint. Use an unbilled project and check the provider's quota settings before running batches.
+
+```bash
+docker compose -p lh2intel up -d --build --wait
+docker compose -p lh2intel ps
+docker compose -p lh2intel exec app python -m app.cli status
+```
+
+The [dashboard](http://127.0.0.1:8018) and [API reference](http://127.0.0.1:8018/docs) run on port 8018. Compose publishes PostgreSQL on loopback port 55432 and uses a named volume. The local database credentials in Compose are for that isolated service only. After changing `.env`, run `docker compose -p lh2intel up -d --force-recreate app`. Sheet row changes need no restart.
+
+### Local Python and tests
+
+Use Python 3.11. Activate the virtual environment with `.venv\Scripts\Activate.ps1` on Windows or `source .venv/bin/activate` on Linux or macOS.
+
+```bash
+python -m venv .venv
+# Activate the environment here
+python -m pip install -r requirements-dev.txt
+python -m playwright install --only-shell chromium
+python -m ruff check app tests
+python -m pytest -ra
+python -m uvicorn app.api.main:app --host 127.0.0.1 --port 8018
+```
+
+Python defaults to a file-backed SQLite database under `data/`. For Linux hosts missing Chromium libraries add `--with-deps` to the Playwright installation. The automated tests use a temporary database, in-memory worksheet fixtures and real Chromium for local pages. They do not require live accounts. Run an actual analysis with `python -m app.cli analyze --name "Hugging Face" --url https://huggingface.co`.
+
+## Connect a demonstration Sheet
+
+1. Enable the Google Sheets API in your Google Cloud project. Create a dedicated service account and keep its JSON key outside the repository.
+2. Create a Google Sheet and import [the starter CSV](scripts/sample_sheet_companies.csv). Use a tab named `Sheet1` or configure the exact tab name in `GOOGLE_SHEET_WORKSHEET`. Set `GOOGLE_SHEET_ID` to the spreadsheet ID from its URL.
+3. Share **only that Sheet** with the service account's `client_email` as Editor. Give the intended reviewers Editor access separately. Use public company information only. The dashboard displays companies, notes, evidence, and the Sheet link.
+4. For native Python, `GOOGLE_SERVICE_ACCOUNT_FILE` can point to the JSON key. For Docker and hosting, set `GOOGLE_SERVICE_ACCOUNT_JSON` to the single-line base64 encoding of the JSON file. Base64 is sensitive just like the original. Never paste it into a ticket or README.
+5. Check `GET /api/sheets/status` for `connected: true`. Add a new company with a website and wait for a poll, or choose **Run Pipeline**. Verify the original row contains the reasoning, citations, confidence, and follow-up. Inspect that company on the dashboard and compare its run ID to the Sheet.
+6. Trigger a second run unchanged. Confirm the processed count is zero, then edit a note and verify a new verdict appears. Check **Pipeline Runs** for any errors.
+
+## Deploy on free resources
+
+1. Connect the private GitHub repository to Render and use [the Blueprint](render.yaml). It requests a free Docker web service and a free PostgreSQL database in Oregon. Check the plan before applying. [Free Render databases expire after 30 days](https://render.com/docs/free). For a longer deployment use a separate persistent free Postgres instance and set `DATABASE_URL` instead of the Blueprint database reference.
+2. Set `GROQ_API_KEY`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON` and a random `TRIGGER_API_KEY` as private environment variables. Match the tab name. The Blueprint runs a single worker, limits batches to eight and polls every 10 minutes while awake.
+3. Verify `/api/health`, `/api/sheets/status` and one complete row. A health response verifies the database and reports configuration. It cannot prove live model access or Sheet edit permissions.
+4. Add private repository Actions secrets `APP_BASE_URL` (the actual HTTPS service URL without a path) and `TRIGGER_API_KEY` (the same value as on the server). [CI](.github/workflows/ci.yml) tests pushes. The [separate schedule](.github/workflows/pipeline-cron.yml) wakes and triggers the service every 30 minutes. Confirm a scheduled run completes in Actions and appears in the dashboard with source `github_actions`.
+5. The dashboard allows rate-limited analyses and batch triggers by default. Set `REQUIRE_TRIGGER_KEY=true` to protect all POST endpoints, which means using an authenticated API client for manual requests. Use a dedicated demo dataset. Do not share credentials in the video or commit them to the repo.
+
+### Operational limits
+
+Chromium visits public pages and stops at challenges. A page can block automation or return a partial snapshot. Public account names may be ambiguous, and platform activity is a lead for review. Run untrusted browsing in an isolated environment with network egress controls. The free host can sleep and cold starts can delay scheduled work.
+
+## API Reference (Highlights)
+
+| Method & Path | Purpose |
+|---|---|
+| `GET /` | Interactive Founder's Office web dashboard |
+| `GET /docs` | Interactive OpenAPI / Swagger UI |
+| `GET /api/health` | DB, Playwright, LLM, Sheets, and scheduler health |
+| `GET /api/stats` | KPI rollups, fit counts, avg confidence, active run |
+| `GET /api/rubric` | Structured LH2 fit thesis & confidence cap table |
+| `GET /api/companies` | Filterable list (`?fit_call=`, `?fit_track=`, `?q=`) |
+| `GET /api/companies/{id}` | Full dossier: verdict, evidence, grounding adjustments, raw signals |
+| `POST /api/companies/analyze` | Enrich, judge, and persist a single company on demand |
+| `POST /api/companies/{id}/refresh` | Re-run enrichment & judgment for an existing company |
+| `POST /api/runs/trigger` | Queue a full Sheet → DB → Judge → Sheet run (`202` + `run_id`) |
+| `GET /api/runs` & `GET /api/runs/{id}` | Pipeline run history & audit metrics |
+| `GET /api/sheets/status` | Live authenticated Google Sheet connection check |

@@ -1,0 +1,126 @@
+name: Scheduled Pipeline Trigger
+
+on:
+  # Runs autonomously every 30 minutes with no human clicking anything.
+  schedule:
+    - cron: "*/30 * * * *"
+  # Optional manual trigger for testing from the Actions tab.
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force re-process unchanged companies"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lh2-pipeline-cron
+  cancel-in-progress: false
+
+jobs:
+  trigger-pipeline:
+    name: Wake App & Trigger Autonomous Run
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    env:
+      APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
+      TRIGGER_API_KEY: ${{ secrets.TRIGGER_API_KEY }}
+      FORCE_RUN: ${{ inputs.force || 'false' }}
+    steps:
+      - name: Validate required secrets
+        run: |
+          if [ -z "$APP_BASE_URL" ]; then
+            echo "::error::APP_BASE_URL repository secret is not set. Add your deployed URL (e.g. https://your-app.onrender.com)."
+            exit 1
+          fi
+          if [ -z "$TRIGGER_API_KEY" ]; then
+            echo "::error::TRIGGER_API_KEY repository secret is not set."
+            exit 1
+          fi
+
+      - name: Trigger deployed pipeline and wait for completion
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="${APP_BASE_URL%/}"
+
+          echo "Waking deployed service at ${BASE}/api/health ..."
+          HEALTH_OK=0
+          for attempt in $(seq 1 10); do
+            if curl -fsS --max-time 15 "${BASE}/api/health" > /tmp/health.json; then
+              HEALTH_OK=1
+              echo "Service healthy on attempt ${attempt}."
+              python3 -c 'import json; h=json.load(open("/tmp/health.json")); assert h["sheets"]["configured"] and h["llm"]["ready"], "Set server Sheets and LLM credentials"'
+              echo ""
+              break
+            fi
+            echo "Attempt ${attempt}/10 failed; waiting 10s for cold start..."
+            sleep 10
+          done
+
+          if [ "$HEALTH_OK" -ne 1 ]; then
+            echo "::error::Service did not become healthy at ${BASE}/api/health."
+            exit 1
+          fi
+
+          echo "Triggering pipeline run..."
+          HTTP_CODE=$(curl -sS -o /tmp/trigger.json -w "%{http_code}" \
+            -X POST "${BASE}/api/runs/trigger" \
+            -H "Content-Type: application/json" \
+            -H "X-Trigger-Key: ${TRIGGER_API_KEY}" \
+            -H "X-Trigger-Source: github_actions" \
+            -d "{\"force\": ${FORCE_RUN}, \"retry_failed\": true}")
+
+          echo "Trigger HTTP ${HTTP_CODE}:"
+          echo "Received trigger response"
+          echo ""
+
+          if [ "$HTTP_CODE" -eq 409 ]; then
+            echo "A pipeline run is already in progress (likely internal scheduler). Exiting cleanly."
+            echo "### LH2 Pipeline Cron" >> "$GITHUB_STEP_SUMMARY"
+            echo "Skipped: another run was already active." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if [ "$HTTP_CODE" -ne 202 ]; then
+            echo "::error::Unexpected status code ${HTTP_CODE} from /api/runs/trigger"
+            exit 1
+          fi
+
+          RUN_ID=$(python3 -c 'import json; print(json.load(open("/tmp/trigger.json"))["run_id"])')
+          echo "Tracking run_id=${RUN_ID}"
+
+          FINAL_STATUS="unknown"
+          for poll in $(seq 1 228); do
+            sleep 5
+            curl -fsS --max-time 15 "${BASE}/api/runs/${RUN_ID}" > /tmp/run_status.json
+            FINAL_STATUS=$(python3 -c 'import json; print(json.load(open("/tmp/run_status.json"))["status"])')
+            echo "Poll ${poll}: status=${FINAL_STATUS}"
+            if [[ "$FINAL_STATUS" == "completed" || "$FINAL_STATUS" == "partial_failure" || "$FINAL_STATUS" == "failed" ]]; then
+              break
+            fi
+          done
+
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          d = json.load(open("/tmp/run_status.json"))
+          print("### LH2 Autonomous Pipeline Run")
+          print("")
+          print("| Field | Value |")
+          print("|---|---|")
+          for k in ["id", "trigger_type", "status", "companies_seen", "companies_processed", "companies_succeeded", "companies_failed", "duplicates_detected", "sheet_rows_updated"]:
+              print(f"| `{k}` | {d.get(k)} |")
+          PY
+
+          if [[ "$FINAL_STATUS" == "partial_failure" ]]; then
+            echo "::warning::Some rows or Sheet updates failed. Review run history."
+          elif [[ "$FINAL_STATUS" != "completed" ]]; then
+            echo "::error::Pipeline run ${RUN_ID} did not finish successfully ($FINAL_STATUS)."
+            exit 1
+          fi

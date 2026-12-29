@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: lh2-company-intel-agent
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL
+        fromDatabase:
+          name: lh2-intel-postgres
+          property: connectionString
+      - key: GOOGLE_SHEET_ID
+        sync: false
+      - key: GOOGLE_SHEET_WORKSHEET
+        value: Sheet1
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: TRIGGER_API_KEY
+        sync: false
+      - key: BROWSER_MODE
+        value: local
+      - key: BROWSER_LOW_MEMORY_MODE
+        value: "true"
+      - key: SCHEDULER_ENABLED
+        value: "true"
+      - key: SCHEDULER_INTERVAL_MINUTES
+        value: "10"
+      - key: MAX_COMPANIES_PER_RUN
+        value: "8"
+
+databases:
+  - name: lh2-intel-postgres
+    plan: free
+    region: oregon
+    databaseName: lh2_intel
+    ipAllowList: []

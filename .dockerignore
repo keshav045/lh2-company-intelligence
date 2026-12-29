@@ -1,0 +1,10 @@
+**
+!app/
+!app/**/*.py
+!app/static/*.js
+!app/static/*.css
+!app/templates/*.html
+!scripts/
+!scripts/sample_sheet_companies.csv
+!requirements.txt
+!README.md

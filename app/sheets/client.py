@@ -1,0 +1,365 @@
+"""Authenticated Google Sheets two-way sync via Service Account."""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from app.config import Settings
+from app.utils.normalize import build_canonical_key, compute_content_hash, normalize_url, truncate
+
+logger = logging.getLogger(__name__)
+
+SCOPES = [
+    "https://www.googleapis.com/auth/spreadsheets",
+]
+
+OUTPUT_COLUMNS = [
+    "Status",
+    "Fit Call",
+    "Fit Track",
+    "Confidence",
+    "Reasoning",
+    "Evidence",
+    "Follow-up Question",
+    "Signals OK",
+    "Grounding",
+    "Last Checked (UTC)",
+    "Run ID",
+    "Error",
+]
+
+_COMPANY_ALIASES = {"company name", "company", "name", "organization", "startup"}
+_WEBSITE_ALIASES = {"website", "website url", "url", "domain", "site", "homepage"}
+_NOTES_ALIASES = {"notes", "context", "description", "hint"}
+_FORCE_ALIASES = {"force refresh", "refresh", "rerun", "re-run"}
+
+
+@dataclass
+class SheetInputRow:
+    """Parsed company input row read from Google Sheets."""
+
+    row_number: int  # 1-indexed Sheet row number (row 1 is header)
+    name: str
+    website_url: str | None
+    notes: str | None
+    force_refresh: bool
+    canonical_key: str
+    content_hash: str
+    existing_status: str = ""
+    existing_fit_call: str = ""
+    force_col_idx: int | None = None
+    existing_run_id: str = ""
+    validation_error: str = ""
+
+
+@dataclass
+class SheetWriteBack:
+    """Structured output row update targeted at a specific Sheet row."""
+
+    row_number: int
+    status: str
+    fit_call: str = ""
+    fit_track: str = ""
+    confidence: str | int = ""
+    reasoning: str = ""
+    evidence: str = ""
+    follow_up_question: str = ""
+    signals_ok: str = ""
+    grounding: str = ""
+    last_checked: str = ""
+    run_id: str = ""
+    error: str = ""
+    clear_force_refresh: bool = False
+    # Optimistic concurrency check against the input read before enrichment.
+    expected_input: SheetInputRow | None = None
+
+
+def col_index_to_letter(index_zero_based: int) -> str:
+    """Convert 0-based column index to A1 column letter (0 -> A, 25 -> Z, 26 -> AA)."""
+    idx = index_zero_based + 1
+    chars: list[str] = []
+    while idx > 0:
+        idx, rem = divmod(idx - 1, 26)
+        chars.append(chr(65 + rem))
+    return "".join(reversed(chars))
+
+
+def _norm_header(val: str) -> str:
+    return " ".join(str(val or "").strip().lower().replace("_", " ").split())
+
+
+def _parse_bool(val: str) -> bool:
+    return str(val or "").strip().lower() in {"true", "yes", "1", "y", "refresh", "rerun"}
+
+
+def format_evidence_for_sheet(evidence: list[dict[str, Any]]) -> str:
+    """Render grounded evidence items into a compact, readable Sheet cell."""
+    if not evidence:
+        return ""
+    lines: list[str] = []
+    for item in evidence[:5]:
+        ref = item.get("signal_ref", "SIG")
+        claim = truncate(item.get("claim") or item.get("quote_or_fact") or "", 110)
+        quote = truncate(item.get("quote_or_fact") or "", 130)
+        if quote and quote != claim:
+            claim = f'{claim} "{quote}"'
+        url = item.get("source_url") or ""
+        if url:
+            lines.append(f"[{ref}] {claim} ({url})")
+        else:
+            lines.append(f"[{ref}] {claim}")
+    return truncate("\n".join(lines), 1800)
+
+
+def _with_sheets_retry(fn, retries: int = 3):  # type: ignore[no-untyped-def]
+    delay = 1.0
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc).lower()
+            retryable = any(code in msg for code in ("429", "500", "502", "503", "quota", "rate limit", "temporar"))
+            if not retryable or attempt == retries - 1:
+                raise
+            time.sleep(delay)
+            delay *= 2
+    raise last_exc  # type: ignore[misc]
+
+
+def map_headers(headers: list[str]) -> dict[str, int]:
+    """Return lowercase normalized header -> 0-based column index."""
+    mapping: dict[str, int] = {}
+    for idx, h in enumerate(headers):
+        key = _norm_header(h)
+        if key and key not in mapping:
+            mapping[key] = idx
+    return mapping
+
+
+def _find_col(header_map: dict[str, int], aliases: set[str]) -> int | None:
+    return next((index for key, index in header_map.items() if key in aliases), None)
+
+
+def parse_sheet_values(values: list[list[str]]) -> tuple[list[SheetInputRow], dict[str, int], list[str]]:
+    """Parse raw 2D grid from Google Sheets into SheetInputRow records."""
+    if not values:
+        return [], {}, []
+
+    headers = list(values[0])
+    header_map = map_headers(headers)
+
+    name_col = _find_col(header_map, _COMPANY_ALIASES)
+    if name_col is None:
+        raise ValueError(
+            "Google Sheet is missing a company name column. Add a header named 'Company Name' (or 'Company' / 'Name')."
+        )
+    site_col = _find_col(header_map, _WEBSITE_ALIASES)
+    notes_col = _find_col(header_map, _NOTES_ALIASES)
+    force_col = _find_col(header_map, _FORCE_ALIASES)
+    status_col = header_map.get("status")
+    fit_col = header_map.get("fit call")
+
+    rows: list[SheetInputRow] = []
+    for row_idx in range(1, len(values)):
+        raw_row = values[row_idx]
+
+        def _cell(col: int | None, _r: list[str] = raw_row) -> str:
+            if col is None or col >= len(_r):
+                return ""
+            return str(_r[col] or "").strip()
+
+        name = _cell(name_col)
+        website_raw = _cell(site_col)
+        if not name and not website_raw:
+            continue
+        if not name:
+            name = website_raw
+
+        website_url = normalize_url(website_raw)
+        notes = _cell(notes_col) or None
+        force_refresh = _parse_bool(_cell(force_col))
+        canonical_key = build_canonical_key(name, website_url)
+        content_hash = compute_content_hash(name, website_url, notes)
+
+        validation_error = ""
+        if website_raw and not website_url:
+            validation_error = "Invalid website. Enter a valid domain or an HTTP(S) URL."
+        elif len(name) > 255 or len(canonical_key) > 255 or len(website_url or "") > 1024:
+            validation_error = "Company name or website is too long."
+        rows.append(
+            SheetInputRow(
+                row_number=row_idx + 1,
+                name=name,
+                website_url=website_url,
+                notes=notes,
+                force_refresh=force_refresh,
+                canonical_key=canonical_key,
+                content_hash=content_hash,
+                existing_status=_cell(status_col),
+                existing_fit_call=_cell(fit_col),
+                force_col_idx=force_col,
+                existing_run_id=_cell(header_map.get("run id")),
+                validation_error=validation_error,
+            )
+        )
+
+    return rows, header_map, headers
+
+
+def build_batch_updates(
+    updates: list[SheetWriteBack],
+    header_map: dict[str, int],
+    force_col_idx: int | None = None,
+) -> list[dict[str, Any]]:
+    """Build Sheets API batch_update payload updating only managed output columns."""
+    data: list[dict[str, Any]] = []
+    col_values = {
+        "status": "status",
+        "fit call": "fit_call",
+        "fit track": "fit_track",
+        "confidence": "confidence",
+        "reasoning": "reasoning",
+        "evidence": "evidence",
+        "follow-up question": "follow_up_question",
+        "signals ok": "signals_ok",
+        "grounding": "grounding",
+        "last checked (utc)": "last_checked",
+        "run id": "run_id",
+        "error": "error",
+    }
+
+    for item in updates:
+        row_num = item.row_number
+        for norm_name, attr in col_values.items():
+            col_idx = header_map.get(norm_name)
+            if col_idx is None:
+                continue
+            letter = col_index_to_letter(col_idx)
+            val = getattr(item, attr)
+            data.append({"range": f"{letter}{row_num}", "values": [["" if val is None else str(val)]]})
+
+        if item.clear_force_refresh and force_col_idx is not None:
+            letter = col_index_to_letter(force_col_idx)
+            data.append({"range": f"{letter}{row_num}", "values": [[""]]})
+
+    return data
+
+
+class GoogleSheetsClient:
+    """Thin authenticated wrapper around gspread for idempotent two-way Sheet sync."""
+
+    def __init__(self, settings: Settings, worksheet: Any | None = None) -> None:
+        self.settings = settings
+        self._worksheet = worksheet
+        self._header_map: dict[str, int] = {}
+        self._force_col_idx: int | None = None
+
+    @property
+    def is_configured(self) -> bool:
+        return self._worksheet is not None or self.settings.sheets_configured
+
+    def _get_worksheet(self) -> Any:
+        if self._worksheet is not None:
+            return self._worksheet
+
+        import gspread
+        from google.oauth2.service_account import Credentials
+
+        info = self.settings.load_service_account_info()
+        if not info or not self.settings.google_sheet_id.strip():
+            raise RuntimeError("Google Sheets credentials or GOOGLE_SHEET_ID not configured.")
+
+        creds = Credentials.from_service_account_info(info, scopes=SCOPES)
+        gc = gspread.authorize(creds)
+        spreadsheet = _with_sheets_retry(lambda: gc.open_by_key(self.settings.google_sheet_id.strip()))
+        ws_name = self.settings.google_sheet_worksheet.strip()
+        # Never silently write to a different tab when the configured one is missing.
+        ws = spreadsheet.worksheet(ws_name) if ws_name else spreadsheet.sheet1
+        self._worksheet = ws
+        return ws
+
+    def _ensure_output_headers(self, ws: Any, existing_headers: list[str]) -> dict[str, int]:
+        headers = list(existing_headers)
+        if not headers:
+            headers = ["Company Name", "Website", "Notes", "Force Refresh"]
+            _with_sheets_retry(lambda: ws.update(range_name="A1", values=[headers]))
+
+        header_map = map_headers(headers)
+        missing = [col for col in OUTPUT_COLUMNS if _norm_header(col) not in header_map]
+        if missing:
+            start_col = len(headers)
+            end_col = start_col + len(missing) - 1
+            if getattr(ws, "col_count", end_col + 1) < end_col + 1:
+                _with_sheets_retry(lambda: ws.resize(cols=end_col + 1))
+            rng = f"{col_index_to_letter(start_col)}1:{col_index_to_letter(end_col)}1"
+            _with_sheets_retry(lambda: ws.update(range_name=rng, values=[missing]))
+            headers.extend(missing)
+            header_map = map_headers(headers)
+            logger.info("Added missing output header column(s) to Google Sheet: %s", ", ".join(missing))
+
+        return header_map
+
+    def read_company_rows(self) -> list[SheetInputRow]:
+        """Read all rows from the configured Google Sheet and ensure output columns exist."""
+        ws = self._get_worksheet()
+        values = _with_sheets_retry(lambda: ws.get_all_values())
+        if not values:
+            self._header_map = self._ensure_output_headers(ws, [])
+            return []
+
+        rows, header_map, raw_headers = parse_sheet_values(values)
+        self._header_map = self._ensure_output_headers(ws, raw_headers)
+        self._force_col_idx = _find_col(self._header_map, _FORCE_ALIASES)
+        return rows
+
+    def write_updates(self, updates: list[SheetWriteBack]) -> int:
+        """Batch-write updates to the Google Sheet; returns number of rows updated."""
+        if not updates:
+            return 0
+        ws = self._get_worksheet()
+        # A reviewer may sort, delete or edit rows while Chromium is running.
+        # Defer mismatches to the next poll and never use a cached column map.
+        current = {row.row_number: row for row in self.read_company_rows()}
+        safe_updates = []
+        for item in updates:
+            expected = item.expected_input
+            row = current.get(item.row_number)
+            if row is None or (expected is not None and (
+                row.canonical_key != expected.canonical_key
+                or row.content_hash != expected.content_hash
+                or row.validation_error != expected.validation_error
+                or row.force_refresh != expected.force_refresh
+            )):
+                continue
+            safe_updates.append(item)
+        payload = build_batch_updates(safe_updates, self._header_map, self._force_col_idx)
+        if not safe_updates:
+            raise RuntimeError("Sheet inputs changed during processing. Sync deferred until next poll.")
+        if not payload:
+            return 0
+
+        # Chunk batch updates politely for very large runs
+        chunk_size = 200
+        for i in range(0, len(payload), chunk_size):
+            chunk = payload[i : i + chunk_size]
+            _with_sheets_retry(lambda c=chunk: ws.batch_update(c, value_input_option="RAW"))
+
+        if len(safe_updates) != len(updates):
+            raise RuntimeError("Some Sheet inputs changed. Deferred affected rows until next poll.")
+        return len(safe_updates)
+
+    def check_connection(self) -> tuple[bool, str]:
+        """Verify Sheet credentials and access without mutating rows."""
+        if not self.is_configured:
+            return False, "not_configured"
+        try:
+            ws = self._get_worksheet()
+            _ = _with_sheets_retry(lambda: ws.row_values(1))
+            return True, "ok"
+        except Exception as exc:
+            return False, truncate(str(exc), 180)

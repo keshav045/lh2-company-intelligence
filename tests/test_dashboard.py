@@ -1,0 +1,46 @@
+"""Run the real dashboard Javascript against the FastAPI test application."""
+
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from tests.test_api import _seed_company
+
+
+def test_dashboard_navigation_and_mobile_layout(client):
+    _seed_company()
+    errors = []
+
+    def local_only(route):
+        url = urlsplit(route.request.url)
+        if url.hostname != "dashboard.test":
+            route.abort()
+            return
+        response = client.get(url.path + ("?" + url.query if url.query else ""))
+        route.fulfill(status=response.status_code, content_type=response.headers["content-type"], body=response.content)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": 1366, "height": 850})
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route("**/*", local_only)
+            page.goto("http://dashboard.test/")
+            expect(page.locator("#health-badge")).to_have_text("LLM setup needed")
+            expect(page.locator("#companies-tbody")).to_contain_text("Hugging Face")
+            page.get_by_role("button", name="Inspect").click()
+            expect(page.locator("#drawer-body")).to_contain_text("Active AI hub")
+            page.keyboard.press("Escape")
+            expect(page.locator("#detail-drawer")).to_be_hidden()
+            page.get_by_role("tab", name="Pipeline Runs").click()
+            expect(page.locator("#runs-tbody")).to_contain_text("completed")
+            page.get_by_role("tab", name="Fit Rubric").click()
+            expect(page.locator("#rubric-content")).to_contain_text("Strong Fit")
+            page.get_by_role("tab", name="Companies").click()
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.locator("#search-input").fill("does not exist")
+            expect(page.locator("#companies-tbody")).to_contain_text("No companies")
+            assert not errors
+        finally:
+            browser.close()
