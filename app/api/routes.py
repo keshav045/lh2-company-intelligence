@@ -124,6 +124,7 @@ async def health_check(
         "database": {"ok": db_ok, "dialect": settings.db_dialect, "detail": db_detail},
         "playwright": {"installed": playwright_installed, "browser_mode": settings.browser_mode},
         "demo_csv": settings.demo_csv_enabled,
+        "fit_profile": settings.fit_profile,
         "sheets": {
             "configured": settings.sheets_configured,
             "worksheet": settings.google_sheet_worksheet,
@@ -140,9 +141,27 @@ async def health_check(
 
 
 @router.get("/rubric")
-async def get_rubric() -> dict[str, Any]:
+async def get_rubric(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
     """Return the LH2 AI Labs fit thesis, tracks, and confidence caps."""
-    return FIT_RUBRIC
+    if settings.fit_profile == "lh2":
+        return FIT_RUBRIC
+    b2b = settings.fit_profile == "b2b"
+    return {
+        "title": "Automation buyer qualification" if b2b else "Business software market",
+        "context": (
+            "Active software teams with automation workflows. Prefer documented teams of 5 to 1,000. Verify unknown size."
+            if b2b else "Repeatable software, developer platforms and payment infrastructure for business customers."
+        ),
+        "tracks": [],
+        "verdicts": [
+            {"key": key, "label": label, "criteria": criteria} for key, label, criteria in [
+                ("STRONG_FIT", "Strong fit", "At least two independently supported citations and clear product evidence."),
+                ("WEAK_FIT", "Outside scope", "The primary business or documented scale is outside the target."),
+                ("INSUFFICIENT_DATA", "Insufficient data", "Identity, activity or product evidence is too weak."),
+            ]
+        ],
+        "confidence_caps": FIT_RUBRIC["confidence_caps"],
+    }
 
 
 @router.get("/stats")
@@ -150,7 +169,9 @@ async def get_stats() -> dict[str, Any]:
     with session_scope() as session:
         companies = session.execute(select(Company)).scalars().all()
         latest_verdicts = (
-            session.execute(select(Verdict).where(Verdict.is_latest.is_(True))).scalars().all()
+            session.scalars(select(Verdict).join(Company, Company.id == Verdict.company_id).where(
+                Verdict.is_latest.is_(True), Company.status == "done"
+            )).all()
         )
         last_run = (
             session.execute(select(PipelineRun).order_by(desc(PipelineRun.started_at)).limit(1))
@@ -205,7 +226,7 @@ async def list_companies(
         needle = (q or "").strip().lower()
 
         for c in companies:
-            lv = verdict_by_cid.get(c.id)
+            lv = verdict_by_cid.get(c.id) if c.status == "done" else None
             if fit_call and (lv is None or lv.fit_call != fit_call.upper()):
                 continue
             if fit_track and (lv is None or lv.fit_track != fit_track.upper()):
@@ -263,31 +284,18 @@ async def get_company_detail(company_id: str) -> CompanyDetailOut:
             .all()
         )
         verdict_outs = [_verdict_to_out(v) for v in verdicts]
-        latest = verdict_outs[0] if verdict_outs else None
-
-        # Return signals from the latest verdict's run (or most recent run that produced signals)
-        target_run_id = latest.run_id if latest else None
-        if target_run_id:
-            signals = (
-                session.execute(
+        # Keep historical decisions in the history. Only show evidence for
+        # the current completed decision, never an unrelated earlier run.
+        latest = None
+        signals = []
+        if c.status == "done":
+            latest = next((out for v, out in zip(verdicts, verdict_outs, strict=True) if v.is_latest), None)
+            if latest:
+                signals = session.scalars(
                     select(Signal)
-                    .where(Signal.company_id == company_id, Signal.run_id == target_run_id)
-                    .order_by(Signal.signal_ref.asc())
-                )
-                .scalars()
-                .all()
-            )
-        else:
-            signals = (
-                session.execute(
-                    select(Signal)
-                    .where(Signal.company_id == company_id)
-                    .order_by(desc(Signal.fetched_at), Signal.signal_ref.asc())
-                    .limit(5)
-                )
-                .scalars()
-                .all()
-            )
+                    .where(Signal.company_id == company_id, Signal.run_id == latest.run_id)
+                    .order_by(Signal.signal_ref)
+                ).all()
 
         sig_outs = [
             SignalOut(
@@ -466,13 +474,16 @@ async def analyze_company_endpoint(
                 headers={"Retry-After": str(retry_after)},
             )
 
-    run_id, company_id, saved_verdict, err = await analyze_single_company(
-        settings,
-        name=payload.name,
-        website_url=payload.website_url,
-        notes=payload.notes,
-        trigger_type="on_demand_api",
-    )
+    try:
+        run_id, company_id, saved_verdict, err = await analyze_single_company(
+            settings,
+            name=payload.name,
+            website_url=payload.website_url,
+            notes=payload.notes,
+            trigger_type="on_demand_api",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if err and saved_verdict is None:
         return {
             "status": "error",
@@ -549,7 +560,7 @@ async def demo_worksheet(settings: Settings = Depends(get_settings)) -> list[lis
 
 @router.get("/sheets/status")
 async def sheets_status(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
-    """Verify Google Sheets authentication status on demand."""
+    """Read the worksheet header without mutating any cells."""
     client = GoogleSheetsClient(settings)
     ok, detail = await asyncio.to_thread(client.check_connection)
     return {

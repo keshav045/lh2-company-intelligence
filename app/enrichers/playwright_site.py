@@ -38,8 +38,9 @@ _SUBPAGE_PRIORITY = [
     ("enterprise", 8),
     ("about", 7),
     ("company", 6),
-    ("careers", 6),
-    ("jobs", 6),
+    ("career", 12),
+    ("jobs", 11),
+    ("services", 8),
     ("docs", 5),
     ("solutions", 5),
     ("datasets", 10),
@@ -70,8 +71,9 @@ _STANDARD_ARGS = [
     "--disable-gpu",
 ]
 
-_GITHUB_ORG_RE = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)(?:/|$)", re.I)
-_HF_ORG_RE = re.compile(r"^https?://(?:www\.)?huggingface\.co/([A-Za-z0-9_.-]+)(?:/|$)", re.I)
+# A link to a dependency, issue or hosted model is not an organization profile.
+_GITHUB_ORG_RE = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/?(?:[?#].*)?$", re.I)
+_HF_ORG_RE = re.compile(r"^https?://(?:www\.)?huggingface\.co/([A-Za-z0-9][A-Za-z0-9_.-]*)/?(?:[?#].*)?$", re.I)
 _ATS_RE = re.compile(
     r"^https?://(?:boards\.greenhouse\.io|job-boards\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com)/[A-Za-z0-9_.-]+",
     re.I,
@@ -172,14 +174,17 @@ async def _extract_page_snapshot(page: Any, target_url: str, timeout_ms: int) ->
                 .map(h => (h.innerText || '').trim())
                 .filter(Boolean)
                 .slice(0, 12);
-            const links = Array.from(document.querySelectorAll('a[href]'))
-                .map(a => ({ href: a.href, text: (a.innerText || '').trim().slice(0, 80) }))
+            const links = Array.from(document.querySelectorAll('a[href],iframe[src]'))
+                .map(a => ({ href: a.href || a.src, text: (a.innerText || '').trim().slice(0, 80) }))
                 .filter(l => l.href && !l.href.startsWith('javascript:') && !l.href.startsWith('mailto:'))
-                .slice(0, 150);
+                .slice(0, 500);
             const bodyText = document.body ? (document.body.innerText || '') : '';
             return {
                 meta_description: meta('meta[name="description"]') || meta('meta[property="og:description"]'),
                 og_title: meta('meta[property="og:title"]'),
+                description: Array.from(document.querySelectorAll('main p, article p, [role="main"] p, p'))
+                    .filter(p => !p.closest('nav, footer, header') && p.innerText.trim().length > 65)
+                    .slice(0, 4).map(p => p.innerText.trim()).join(' ').slice(0, 800),
                 headings,
                 links,
                 body_text: bodyText.slice(0, 12000),
@@ -197,6 +202,7 @@ async def _extract_page_snapshot(page: Any, target_url: str, timeout_ms: int) ->
         "http_status": status,
         "title": title,
         "meta_description": compact_whitespace(extracted.get("meta_description", "")),
+        "description": compact_whitespace(extracted.get("description")),
         "og_title": compact_whitespace(extracted.get("og_title", "")),
         "headings": [compact_whitespace(h) for h in extracted.get("headings", []) if compact_whitespace(h)],
         "links": extracted.get("links", []),
@@ -208,65 +214,12 @@ async def _extract_page_snapshot(page: Any, target_url: str, timeout_ms: int) ->
     }
 
 
-async def enrich_playwright_site(ctx: CompanyContext, settings: Settings) -> SignalResult:
-    """Crawl public company pages using real Playwright headless Chromium."""
-    start = time.monotonic()
+@contextlib.asynccontextmanager
+async def public_page(settings: Settings):
+    """Open one routed page, validating every redirect and subresource."""
+    from playwright.async_api import async_playwright
 
-    if settings.browser_mode.lower() == "disabled":
-        return SignalResult(
-            signal_ref="SIG-1",
-            signal_key="playwright_site",
-            engine="playwright_chromium",
-            status="skipped",
-            source_url=ctx.website_url,
-            summary="Browser automation disabled via BROWSER_MODE=disabled.",
-            elapsed_ms=int((time.monotonic() - start) * 1000),
-        )
-
-    if not ctx.website_url:
-        return SignalResult(
-            signal_ref="SIG-1",
-            signal_key="playwright_site",
-            engine="playwright_chromium",
-            status="skipped",
-            source_url=None,
-            summary="No website URL provided for company; browser crawl skipped.",
-            elapsed_ms=int((time.monotonic() - start) * 1000),
-        )
-
-    try:
-        safe_url = await asyncio.to_thread(validate_public_url, ctx.website_url, settings.allow_private_urls_for_testing)
-    except UnsafeURLError as exc:
-        return SignalResult(
-            signal_ref="SIG-1",
-            signal_key="playwright_site",
-            engine="playwright_chromium",
-            status="error",
-            source_url=ctx.website_url,
-            summary=f"URL rejected by safety check: {exc}",
-            error_message=str(exc),
-            elapsed_ms=int((time.monotonic() - start) * 1000),
-        )
-
-    try:
-        from playwright.async_api import async_playwright
-    except ImportError as exc:
-        return SignalResult(
-            signal_ref="SIG-1",
-            signal_key="playwright_site",
-            engine="playwright_chromium",
-            status="error",
-            source_url=safe_url,
-            summary="Playwright is not installed in this environment.",
-            error_message=str(exc),
-            elapsed_ms=int((time.monotonic() - start) * 1000),
-        )
-
-    browser = None
-    context = None
-    pages_data: list[dict[str, Any]] = []
-    observed_urls: list[str] = []
-
+    browser = context = None
     try:
         async with async_playwright() as p:
             if settings.browser_ws_endpoint.strip():
@@ -316,10 +269,73 @@ async def enrich_playwright_site(ctx: CompanyContext, settings: Settings) -> Sig
             await context.route_web_socket("**/*", _close_socket)
 
             page = await context.new_page()
+            try:
+                yield page, engine_name
+            finally:
+                # Drain active route callbacks before Playwright stops its
+                # connection. Never resume normal routing on a live page.
+                with contextlib.suppress(Exception):
+                    await page.close()
+                    await asyncio.wait_for(context.unroute_all(behavior="wait"), timeout=1.5)
+    finally:
+        if context is not None:
+            with contextlib.suppress(Exception):
+                await context.close()
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                await browser.close()
+
+
+async def enrich_playwright_site(ctx: CompanyContext, settings: Settings) -> SignalResult:
+    """Crawl public company pages using real Playwright headless Chromium."""
+    start = time.monotonic()
+
+    if settings.browser_mode.lower() == "disabled":
+        return SignalResult(
+            signal_ref="SIG-1",
+            signal_key="playwright_site",
+            engine="playwright_chromium",
+            status="skipped",
+            source_url=ctx.website_url,
+            summary="Browser automation disabled via BROWSER_MODE=disabled.",
+            elapsed_ms=int((time.monotonic() - start) * 1000),
+        )
+
+    if not ctx.website_url:
+        return SignalResult(
+            signal_ref="SIG-1",
+            signal_key="playwright_site",
+            engine="playwright_chromium",
+            status="skipped",
+            source_url=None,
+            summary="No website URL provided for company; browser crawl skipped.",
+            elapsed_ms=int((time.monotonic() - start) * 1000),
+        )
+
+    try:
+        safe_url = await asyncio.to_thread(validate_public_url, ctx.website_url, settings.allow_private_urls_for_testing)
+    except UnsafeURLError as exc:
+        return SignalResult(
+            signal_ref="SIG-1",
+            signal_key="playwright_site",
+            engine="playwright_chromium",
+            status="error",
+            source_url=ctx.website_url,
+            summary=f"URL rejected by safety check: {exc}",
+            error_message=str(exc),
+            elapsed_ms=int((time.monotonic() - start) * 1000),
+        )
+
+    pages_data: list[dict[str, Any]] = []
+    observed_urls: list[str] = []
+
+    try:
+        async with public_page(settings) as (page, engine_name):
             home = await _extract_page_snapshot(page, safe_url, settings.browser_timeout_ms)
 
             # Check if homepage hit anti-bot/CAPTCHA/login wall
             if home["block_reason"]:
+                home["final_url"] = home["final_url"].split("?", 1)[0]
                 observed_urls.append(home["final_url"])
                 status = "rate_limited" if home["http_status"] == 429 else "blocked"
                 return SignalResult(
@@ -348,6 +364,20 @@ async def enrich_playwright_site(ctx: CompanyContext, settings: Settings) -> Sig
             # Harvest cross-signal links from JS-rendered DOM
             all_links = list(home["links"])
             base_domain = extract_domain(home["final_url"]) or ctx.domain or ""
+            # An expired domain may now land on a different business. Keep the
+            # redirect for review, but do not score that business as the input.
+            if ctx.domain and not (
+                base_domain == ctx.domain
+                or base_domain.endswith("." + ctx.domain)
+                or ctx.domain.endswith("." + base_domain)
+            ):
+                return SignalResult(
+                    signal_ref="SIG-1", signal_key="playwright_site", engine=engine_name,
+                    status="empty", source_url=safe_url, observed_urls=observed_urls,
+                    summary="Website redirected to a different domain. Verify the current company URL.",
+                    data={"redirect_domain": base_domain, "matched_by": "unconfirmed_redirect"},
+                    elapsed_ms=int((time.monotonic() - start) * 1000),
+                )
 
             # Pick up to N highest-value same-origin public subpages
             subpage_candidates: list[tuple[int, str]] = []
@@ -366,17 +396,46 @@ async def enrich_playwright_site(ctx: CompanyContext, settings: Settings) -> Sig
                     subpage_candidates.append((score, cleaned))
 
             subpage_candidates.sort(key=lambda item: item[0], reverse=True)
-            for _score, sub_url in subpage_candidates[: settings.browser_max_subpages]:
+            for index in range(settings.browser_max_subpages):
+                if not subpage_candidates:
+                    break
+                _, sub_url = subpage_candidates.pop(0)
                 try:
-                    await asyncio.to_thread(validate_public_url, sub_url, settings.allow_private_urls_for_testing)
-                    sub_snap = await _extract_page_snapshot(page, sub_url, min(settings.browser_timeout_ms, 15000))
+                    # Reserve time for closing Chromium so a slow optional
+                    # navigation cannot discard a successful home snapshot.
+                    remaining = settings.signal_timeout_seconds + 2 - (time.monotonic() - start)
+                    if remaining < 3:
+                        break
+                    async with asyncio.timeout(min(remaining, 12)):
+                        await asyncio.to_thread(validate_public_url, sub_url, settings.allow_private_urls_for_testing)
+                        sub_snap = await _extract_page_snapshot(page, sub_url, min(settings.browser_timeout_ms, 10000))
+                    if extract_domain(sub_snap["final_url"]) != base_domain:
+                        continue
                     if not sub_snap["block_reason"] and (sub_snap["http_status"] or 500) < 400 and sub_snap["rendered_chars"] >= 80:
                         pages_data.append(sub_snap)
                         observed_urls.append(sub_snap["final_url"])
                         all_links.extend(sub_snap["links"])
+                        # Some careers indexes link to internal openings before
+                        # an external application. Follow one such page within
+                        # the same crawl budget and retain the referring URL.
+                        if index == 0 and re.search(r"/(?:careers?|jobs)(?:/|$)", sub_url):
+                            for link in sub_snap["links"]:
+                                job = link.get("href", "").split("#", 1)[0].split("?", 1)[0].rstrip("/")
+                                if (job != sub_url and job.startswith(sub_url + "/")
+                                        and extract_domain(job) == base_domain
+                                        and not re.search(r"\.(pdf|zip|png|jpg)$", job, re.I)):
+                                    subpage_candidates.insert(0, (12, job))
+                                    break
                 except Exception as sub_exc:
                     logger.debug("Subpage crawl skipped (%s): %s", sub_url, sub_exc)
 
+            # Only the submitted company's own pages can establish board ownership.
+            if base_domain != ctx.domain:
+                all_links = []
+            else:
+                for document in pages_data:
+                    for link in _extract_external_hints(document["links"])["ats_links"]:
+                        ctx.ats_link_sources[link] = document["final_url"]
             hints = _extract_external_hints(all_links)
             ctx.discovered_github_orgs.extend(x for x in hints["github_orgs"] if x not in ctx.discovered_github_orgs)
             ctx.discovered_hf_orgs.extend(x for x in hints["hf_orgs"] if x not in ctx.discovered_hf_orgs)
@@ -396,6 +455,7 @@ async def enrich_playwright_site(ctx: CompanyContext, settings: Settings) -> Sig
                     "http_status": p["http_status"],
                     "title": p["title"],
                     "meta_description": p["meta_description"],
+                    "description": p["description"],
                     "headings": p["headings"][:6],
                     "excerpt": p["body_excerpt"][:1200],
                     "rendered_chars": p["rendered_chars"],
@@ -448,10 +508,3 @@ async def enrich_playwright_site(ctx: CompanyContext, settings: Settings) -> Sig
             error_message=truncate(str(exc), 400),
             elapsed_ms=int((time.monotonic() - start) * 1000),
         )
-    finally:
-        if context is not None:
-            with contextlib.suppress(Exception):
-                await context.close()
-        if browser is not None:
-            with contextlib.suppress(Exception):
-                await browser.close()

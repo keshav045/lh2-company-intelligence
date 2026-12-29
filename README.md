@@ -71,11 +71,26 @@ Each successful source supplies numbered passages. The LLM selects those passage
 
 A guessed account name alone does not count as independent confirmation. Strong fit needs at least two confirmed sources. A missing browser signal costs 12 points and each dropped citation costs 10 points. No surviving quotes means `INSUFFICIENT_DATA`. If no signal succeeds, the agent skips the LLM entirely and returns 15% confidence. A provider outage is an error that can be retried.
 
+### How to review a decision
+
+1. Open **Inspect** and compare the quoted passages with the linked pages. The Groq structured response selects from the passage IDs provided for that company. The server then verifies the signal and URL. A citation proves where the text came from. Check that the conclusion follows from it.
+2. Check ownership. A job vacancy can support a hiring claim. It does not establish that the company can supply private data. Public projects hosted on a platform may belong to other publishers. A headline on Hacker News links to its discussion, and reposts of a cited page cannot increase independent coverage.
+3. Check the confidence adjustments. Repeated quotations count once. The verifier checks selected quantities with their units, so a download count cannot substantiate a customer count. Missing citations, unsupported metrics or a strong decision based on one source can trigger one additional review.
+4. Compare the follow-up question with what is still unknown. The score describes evidence strength. A score of 68 does not mean that 68% of similar decisions are correct.
+
+The default profile is **lh2**. Sheet notes can trigger a refresh but are excluded from the LLM prompt. Keep private information out of the demo because the dashboard can display notes. For a previously saved verdict, use **Force Refresh** once to apply new judgment rules.
+
+### Measure accuracy on your own evaluation set
+
+Choose a separate set of companies before changing the prompts. Include obvious buyers, potential data suppliers, conventional businesses and ambiguous names. Ask a reviewer to label one row per company using the four fit calls above, without looking at model predictions. Leave duplicate test rows unlabeled. Add those decisions in an **Expected Fit** column on a CSV export of the results.
+
+Run `python scripts/score_verdicts.py reviewed.csv` locally. It prints the number reviewed, exact matches, missing results, strong-fit precision, the confusion matrix and row numbers to check. Missing or failed results count against the overall match rate. Unlabeled rows are ignored. A null precision means the model predicted no strong fits. Keep separate samples for tuning and final evaluation.
+
 ### What happens on a rerun
 
 - The first row for a normalized domain wins. Without a website, a normalized name becomes the key. A duplicate gets a marker in its own row. The agent never appends verdict rows.
 - Editing the company name, URL or notes triggers a fresh analysis. Set **Force Refresh** to **TRUE** for a fresh run on unchanged inputs.
-- A failed Sheet write leaves the verdict in the database. The next poll retries that write without another model call. Rows are checked again before writing to reduce the risk of a verdict landing on a moved or edited company. Google Sheets does not provide an atomic compare-and-write here, so avoid sorting during an active run.
+- A failed Sheet write leaves the verdict in the database. The next poll retries that write without another model call. It also restores changed or cleared verdict cells from the saved result. Put manual comments in a separate column. Rows are checked again before writing to reduce the risk of a verdict landing on a moved or edited company. Google Sheets does not provide an atomic compare-and-write here, so avoid sorting during an active run.
 - A database lease serializes scheduled and on-demand work. Unchanged rows skip processing. Failed companies can retry on the next poll. The oldest pending work runs first, subject to the batch limit.
 
 ## Tool Choices & Why
@@ -155,6 +170,13 @@ docker compose -p lh2intel -f docker-compose.yml -f docker-compose.key-file.yml 
 3. Verify `/api/health`, `/api/sheets/status` and one complete row. A health response verifies the database and reports configuration. It cannot prove live model access or Sheet edit permissions.
 4. Set the repository Actions **variable** `APP_BASE_URL` to the HTTPS service origin. Until it is configured, the schedule stays inactive. The default scheduled request uses the same public trigger and cooldown as a dashboard visitor. This mode keeps all credentials on the app host. For an explicitly protected server, administrators can configure an optional matching `TRIGGER_API_KEY` Actions secret. [CI](.github/workflows/ci.yml) tests pushes. The [independent scheduled job](.github/workflows/pipeline-cron.yml) wakes and triggers the service every 30 minutes. Confirm a scheduled run in Actions and match its run ID in the dashboard.
 5. The dashboard allows rate-limited analyses and batch triggers by default. Set `REQUIRE_TRIGGER_KEY=true` to protect all POST endpoints, which means using an authenticated API client for manual requests. Use a dedicated demo dataset. Do not share credentials in the video or commit them to the repo.
+
+### Checks before a live demo
+
+- Run `python -m app.cli status` in the same environment as the app. Check the source, profile, database and configured providers. A local CSV can exercise the pipeline while the Sheets connection is absent.
+- For the live demonstration, use PostgreSQL and the LH2 profile. The dashboard should show **Sheet connected**. It reads the Sheet header to check access and caches that result in the browser for two minutes. Click **Refresh** to check again. A 403 can mean the Sheet has not been shared with the exact service account or the Sheets API is disabled.
+- To prove edit access, add a new public company to the dedicated demo Sheet. Check that the same row receives a verdict, compare its run ID with the dashboard, and run again without edits. Expect no new judgment for that row. Clear just its evidence cell and check that the next poll restores it without a model call.
+- Check the separate scheduled workflow on GitHub and match its run ID with the dashboard. A passing push check alone cannot establish that scheduling works.
 
 ### Operational limits
 

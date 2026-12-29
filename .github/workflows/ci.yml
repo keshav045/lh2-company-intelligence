@@ -36,7 +36,7 @@ jobs:
         run: python -m compileall -q app tests
 
       - name: Lint with Ruff
-        run: ruff check app tests
+        run: ruff check app tests scripts/score_verdicts.py
 
       - name: Run pytest suite
         env:

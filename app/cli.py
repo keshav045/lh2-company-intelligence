@@ -59,6 +59,8 @@ async def _cmd_analyze(args: argparse.Namespace) -> int:
                 "fit_track": verdict.fit_track if verdict else None,
                 "confidence": verdict.confidence if verdict else None,
                 "grounding_status": verdict.grounding_status if verdict else None,
+                "evidence": verdict.evidence_json if verdict else [],
+                "grounding_issues": verdict.grounding_issues_json if verdict else [],
                 "reasoning": verdict.reasoning if verdict else None,
                 "follow_up_question": verdict.follow_up_question if verdict else None,
             },
@@ -80,6 +82,8 @@ def _cmd_status() -> int:
                 "db_ok": db_ok,
                 "db_dialect": settings.db_dialect,
                 "db_detail": db_detail,
+                "source": "local_csv" if settings.demo_csv_enabled else "google_sheets",
+                "fit_profile": settings.fit_profile,
                 "sheets_configured": settings.sheets_configured,
                 "sheets_ok": sheets_ok,
                 "sheets_detail": sheets_detail,
@@ -89,7 +93,7 @@ def _cmd_status() -> int:
             indent=2,
         )
     )
-    return 0 if db_ok else 1
+    return 0 if db_ok and (not settings.sheets_configured or sheets_ok) else 1
 
 
 def main() -> int:

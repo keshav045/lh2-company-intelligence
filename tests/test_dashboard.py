@@ -4,10 +4,11 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from app.sheets.client import GoogleSheetsClient
 from tests.test_api import _seed_company
 
 
-def test_dashboard_navigation_and_mobile_layout(client):
+def test_dashboard_navigation_and_mobile_layout(client, test_settings, monkeypatch):
     _seed_company()
     errors = []
 
@@ -27,13 +28,25 @@ def test_dashboard_navigation_and_mobile_layout(client):
             page.route("**/*", local_only)
             page.goto("http://dashboard.test/")
             expect(page.locator("#health-badge")).to_have_text("LLM setup needed")
+            # Configuration alone doesn't prove that the service account can read the file.
+            test_settings.groq_api_key = "fixture"
+            test_settings.google_service_account_json = '{"type":"service_account"}'
+            test_settings.google_sheet_id = "test"
+            monkeypatch.setattr(GoogleSheetsClient, "check_connection", lambda _self: (False, "Access denied"))
+            page.locator("#refresh-btn").click()
+            expect(page.locator("#health-badge")).to_have_text("Sheet access failed")
+            expect(page.locator("#run-pipeline-btn")).to_be_disabled()
+            monkeypatch.setattr(GoogleSheetsClient, "check_connection", lambda _self: (True, "ok"))
+            page.locator("#refresh-btn").click()
+            expect(page.locator("#health-badge")).to_have_text("Sheet connected")
+            expect(page.locator("#run-pipeline-btn")).to_be_enabled()
             expect(page.locator("#companies-tbody")).to_contain_text("Hugging Face")
             page.get_by_role("button", name="Inspect").click()
             expect(page.locator("#drawer-body")).to_contain_text("Active AI hub")
             page.keyboard.press("Escape")
             expect(page.locator("#detail-drawer")).to_be_hidden()
             page.get_by_role("tab", name="Pipeline Runs").click()
-            expect(page.locator("#runs-tbody")).to_contain_text("completed")
+            expect(page.locator("#runs-tbody")).to_contain_text("Completed")
             page.get_by_role("tab", name="Fit Rubric").click()
             expect(page.locator("#rubric-content")).to_contain_text("Strong Fit")
             page.get_by_role("tab", name="Companies").click()

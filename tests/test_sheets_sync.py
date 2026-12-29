@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from app.config import Settings
 from app.sheets.client import (
     OUTPUT_COLUMNS,
@@ -63,6 +65,34 @@ class FakeWorksheet:
             while len(self.grid[row_idx]) <= col_idx:
                 self.grid[row_idx].append("")
             self.grid[row_idx][col_idx] = val
+
+
+def test_sheet_access_error_no_credentials_or_raw_provider_text(test_settings, monkeypatch):
+    ws = FakeWorksheet([["Company"]])
+
+    def denied(row):
+        raise PermissionError("sensitive details")
+
+    monkeypatch.setattr(ws, "row_values", denied)
+    ok, detail = GoogleSheetsClient(test_settings, worksheet=ws).check_connection()
+    assert not ok and "Editor" in detail and "sensitive" not in detail
+    assert ws.batch_calls == []
+
+
+@pytest.mark.parametrize("grid", [[], [[]]])
+def test_blank_sheet_gets_headers_once(test_settings, grid):
+    ws = FakeWorksheet(grid)
+    client = GoogleSheetsClient(test_settings, worksheet=ws)
+    assert client.read_company_rows() == []
+    assert client.read_company_rows() == []
+    assert ws.grid == [["Company Name", "Website", "Notes", "Force Refresh", *OUTPUT_COLUMNS]]
+
+
+def test_empty_header_before_real_data_is_not_overwritten(test_settings):
+    ws = FakeWorksheet([[], ["Existing", "example.com"]])
+    with pytest.raises(ValueError, match="company name column"):
+        GoogleSheetsClient(test_settings, worksheet=ws).read_company_rows()
+    assert ws.grid == [[], ["Existing", "example.com"]]
 
 
 def test_col_index_to_letter_handles_past_z() -> None:

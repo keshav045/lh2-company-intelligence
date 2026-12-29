@@ -59,6 +59,16 @@ def slugify_name(name: str) -> str:
     return cleaned or "unknown-company"
 
 
+def compatible_names(left: str, right: str) -> bool:
+    """Allow spelling, corporate suffix and spacing differences on one domain."""
+    def key(name: str) -> str:
+        plain = re.sub(r"\b(inc|llc|ltd|limited|corp|corporation|pvt|co)\b", "", name.casefold())
+        return "".join(ch for ch in plain if ch.isalnum())
+
+    a, b = key(left), key(right)
+    return bool(a and b and a == b) or compact_whitespace(left).casefold() == compact_whitespace(right).casefold()
+
+
 def build_canonical_key(name: str, website_url: str | None) -> str:
     """Build stable deduplication key prioritizing normalized domain."""
     domain = extract_domain(website_url)

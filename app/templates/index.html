@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LH2 AI Labs — Company Intelligence Agent</title>
+  <title>LH2 AI Labs — Company Fit Review</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -16,74 +16,62 @@
         <span class="brand-mark">LH2</span>
         <span class="brand-pill">AI LABS</span>
         <span class="brand-divider"></span>
-        <span class="brand-title">Company Intelligence Agent</span>
+        <span class="brand-title">Company Fit Review</span>
       </div>
       <div class="topbar-actions">
-        <span id="health-badge" class="status-pill status-neutral">Checking health…</span>
-        <a id="sheet-link" class="btn btn-ghost hidden" href="#" target="_blank" rel="noopener noreferrer">Google Sheet ↗</a>
-        <a class="btn btn-ghost" href="/docs" target="_blank" rel="noopener noreferrer">API Docs ↗</a>
+        <span id="health-badge" class="status-pill status-neutral">Checking…</span>
+        <a id="sheet-link" class="btn btn-ghost-dark hidden" href="#" target="_blank" rel="noopener noreferrer">Google Sheet ↗</a>
         <button id="run-pipeline-btn" class="btn btn-primary" type="button">Run Pipeline</button>
       </div>
     </div>
   </header>
 
   <main class="container">
-    <section class="hero-strip">
+    <section class="page-head">
       <div>
-        <div class="eyebrow">FOUNDER'S OFFICE · AUTONOMOUS PIPELINE</div>
-        <h1>Company fit review</h1>
-        <p class="subtitle" id="source-help">Add companies to the Google Sheet or analyze one below.
-          Inspect a verdict to check its sources, confidence and follow-up question.</p>
+        <h1>Companies</h1>
+        <p class="subtitle" id="source-help">Add companies to your sheet or click <strong>+ Analyze company</strong> to review fit, sources, and follow-up questions.</p>
       </div>
-      <div class="runtime-card" id="runtime-card">
-        <div class="runtime-row"><span>Database</span><strong id="meta-db">—</strong></div>
-        <div class="runtime-row"><span>Browser</span><strong id="meta-browser">—</strong></div>
-        <div class="runtime-row"><span>LLM Judge</span><strong id="meta-llm">—</strong></div>
-        <div class="runtime-row"><span>Scheduler</span><strong id="meta-scheduler">—</strong></div>
-      </div>
+      <button id="toggle-analyze-btn" class="btn btn-dark" type="button" aria-expanded="false" aria-controls="analyze-panel">+ Analyze company</button>
     </section>
 
     <div id="banner" class="banner hidden" role="status" aria-live="polite"></div>
 
-    <section class="kpi-grid" aria-label="Pipeline metrics">
-      <div class="kpi-card">
-        <div class="kpi-label">Companies Tracked</div>
-        <div class="kpi-value" id="kpi-total">0</div>
-        <div class="kpi-sub" id="kpi-pending">0 pending</div>
-      </div>
-      <div class="kpi-card kpi-strong">
-        <div class="kpi-label">Strong Fit</div>
-        <div class="kpi-value" id="kpi-strong">0</div>
-        <div class="kpi-sub">Multi-signal high priority</div>
-      </div>
-      <div class="kpi-card kpi-moderate">
-        <div class="kpi-label">Moderate Fit</div>
-        <div class="kpi-value" id="kpi-moderate">0</div>
-        <div class="kpi-sub">Needs discovery call</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Weak / Insufficient</div>
-        <div class="kpi-value" id="kpi-weak">0</div>
-        <div class="kpi-sub" id="kpi-errors">0 errors</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Avg Confidence</div>
-        <div class="kpi-value" id="kpi-conf">—</div>
-        <div class="kpi-sub">Calibrated after grounding</div>
-      </div>
+    <section id="analyze-panel" class="analyze-panel hidden" aria-label="Analyze a single company">
+      <form id="analyze-form" class="analyze-form">
+        <input id="analyze-name" type="text" aria-label="Company name" placeholder="Company name *" required maxlength="200" />
+        <input id="analyze-url" type="text" aria-label="Company website" placeholder="Website URL (e.g. plausible.io)" maxlength="500" />
+        <input id="analyze-notes" type="text" aria-label="Optional notes" placeholder="Optional note" maxlength="400" />
+        <div class="analyze-actions">
+          <button id="analyze-btn" class="btn btn-primary" type="submit">Analyze</button>
+          <button id="cancel-analyze-btn" class="btn btn-ghost" type="button">Cancel</button>
+        </div>
+      </form>
     </section>
 
-    <section class="analyze-bar" aria-label="On-demand company analysis">
-      <div class="analyze-header">
-        <h2>Analyze a company on demand</h2>
-        <span class="analyze-hint">Use public information only. Results and notes are visible to dashboard visitors.</span>
+    <section class="kpi-grid" aria-label="Summary metrics">
+      <div class="kpi-card">
+        <div class="kpi-label">Total companies</div>
+        <div class="kpi-value" id="kpi-total">0</div>
+        <div class="kpi-sub" id="kpi-pending"></div>
       </div>
-      <form id="analyze-form" class="analyze-form">
-        <input id="analyze-name" type="text" aria-label="Company name" placeholder="Company name" required maxlength="200" />
-        <input id="analyze-url" type="text" aria-label="Company website" placeholder="Website or domain" maxlength="500" />
-        <input id="analyze-notes" type="text" aria-label="Optional notes" placeholder="Optional notes" maxlength="400" />
-        <button id="analyze-btn" class="btn btn-dark" type="submit">Analyze Now</button>
-      </form>
+      <div class="kpi-card kpi-strong">
+        <div class="kpi-label">Strong fit</div>
+        <div class="kpi-value" id="kpi-strong">0</div>
+      </div>
+      <div class="kpi-card kpi-moderate" id="kpi-moderate-card">
+        <div class="kpi-label">Moderate fit</div>
+        <div class="kpi-value" id="kpi-moderate">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label" id="kpi-other-label">Weak / Unclear</div>
+        <div class="kpi-value" id="kpi-weak">0</div>
+        <div class="kpi-sub" id="kpi-errors"></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Avg. confidence</div>
+        <div class="kpi-value" id="kpi-conf">—</div>
+      </div>
     </section>
 
     <div class="tabs-bar">
@@ -94,14 +82,14 @@
       </div>
       <div id="companies-filters" class="filters">
         <input id="search-input" type="search" aria-label="Search companies" placeholder="Search companies…" />
-        <select id="fit-filter" aria-label="Filter by fit call">
-          <option value="">All fit calls</option>
-          <option value="STRONG_FIT">Strong Fit</option>
-          <option value="MODERATE_FIT">Moderate Fit</option>
-          <option value="WEAK_FIT">Weak Fit</option>
-          <option value="INSUFFICIENT_DATA">Insufficient Data</option>
+        <select id="fit-filter" aria-label="Filter by fit verdict">
+          <option value="">All verdicts</option>
+          <option value="STRONG_FIT">Strong fit</option>
+          <option value="MODERATE_FIT">Moderate fit</option>
+          <option value="WEAK_FIT">Weak fit</option>
+          <option value="INSUFFICIENT_DATA">Insufficient data</option>
         </select>
-        <select id="track-filter" aria-label="Filter by track">
+        <select id="track-filter" class="hidden" aria-label="Filter by track">
           <option value="">All tracks</option>
           <option value="DEMAND_BUYER">Demand (AI Builder)</option>
           <option value="DATA_PARTNER">Supply (Data Partner)</option>
@@ -114,22 +102,19 @@
 
     <section id="tab-companies" class="panel">
       <div class="table-wrap">
-        <table>
+        <table class="companies-table">
           <thead>
             <tr>
               <th>Company</th>
-              <th>Fit Call</th>
-              <th>Track</th>
+              <th>Verdict</th>
               <th>Confidence</th>
-              <th>Signals</th>
-              <th>Grounding</th>
-              <th>Follow-up Question</th>
-              <th>Checked</th>
-              <th></th>
+              <th>Follow-up question</th>
+              <th>Updated</th>
+              <th class="col-action"></th>
             </tr>
           </thead>
           <tbody id="companies-tbody">
-            <tr><td colspan="9" class="empty-cell">Loading companies…</td></tr>
+            <tr><td colspan="6" class="empty-cell">Loading companies…</td></tr>
           </tbody>
         </table>
       </div>
@@ -137,23 +122,19 @@
 
     <section id="tab-runs" class="panel hidden">
       <div class="table-wrap">
-        <table>
+        <table class="runs-table">
           <thead>
             <tr>
-              <th>Run ID</th>
-              <th>Trigger</th>
+              <th>Started</th>
+              <th>Source</th>
               <th>Status</th>
-              <th>Seen</th>
               <th>Processed</th>
-              <th>OK / Fail</th>
-              <th>Dupes</th>
-              <th>Sheet Sync</th>
-              <th>Started (UTC)</th>
-              <th>Notes</th>
+              <th>Sheet sync</th>
+              <th>Summary</th>
             </tr>
           </thead>
           <tbody id="runs-tbody">
-            <tr><td colspan="10" class="empty-cell">Loading runs…</td></tr>
+            <tr><td colspan="6" class="empty-cell">Loading runs…</td></tr>
           </tbody>
         </table>
       </div>
@@ -162,10 +143,24 @@
     <section id="tab-rubric" class="panel rubric-panel hidden">
       <div id="rubric-content">Loading fit rubric…</div>
     </section>
+
+    <footer class="page-footer">
+      <span class="footer-note">Evaluations use public sources only.</span>
+      <details class="system-details">
+        <summary>System details</summary>
+        <div class="system-grid">
+          <div><span>Database</span><strong id="meta-db">—</strong></div>
+          <div><span>Browser</span><strong id="meta-browser">—</strong></div>
+          <div><span>Model</span><strong id="meta-llm">—</strong></div>
+          <div><span>Schedule</span><strong id="meta-scheduler">—</strong></div>
+          <div><span>API</span><a href="/docs" target="_blank" rel="noopener noreferrer">OpenAPI Docs ↗</a></div>
+        </div>
+      </details>
+    </footer>
   </main>
 
   <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
-  <aside id="detail-drawer" class="drawer hidden" aria-label="Company intelligence details">
+  <aside id="detail-drawer" class="drawer hidden" aria-label="Company details">
     <div class="drawer-header">
       <div>
         <h2 id="drawer-name">Company</h2>

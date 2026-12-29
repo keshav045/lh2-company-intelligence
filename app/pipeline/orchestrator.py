@@ -20,6 +20,7 @@ from app.db import (
 from app.enrichers.base import CompanyContext, SignalResult
 from app.enrichers.runner import collect_company_signals
 from app.judge.engine import judge_company
+from app.judge.rubric import prompt_version_for
 from app.models import Company, PipelineRun, Signal, Verdict, new_uuid
 from app.sheets.client import (
     GoogleSheetsClient,
@@ -30,6 +31,7 @@ from app.sheets.client import (
 )
 from app.utils.normalize import (
     build_canonical_key,
+    compatible_names,
     compute_content_hash,
     extract_domain,
     normalize_url,
@@ -244,37 +246,49 @@ async def run_pipeline(
                 seen = len(sheet_rows)
                 first_row_for_key: dict[str, int] = {}
 
+                strict = settings.fit_profile != "lh2"
+
+                def diagnostic(row: SheetInputRow, status: str, message: str) -> None:
+                    nonlocal skipped
+                    skipped += 1
+                    if (
+                        row.existing_status == status and row.existing_error == message
+                        and not row.force_refresh and not row.existing_fit_call and not row.existing_run_id
+                    ):
+                        return
+                    writebacks.append(SheetWriteBack(
+                        row_number=row.row_number, status=status, error=message,
+                        clear_force_refresh=row.force_refresh,
+                    ))
+
                 for srow in sheet_rows:
                     inputs[srow.row_number] = srow
                     if srow.validation_error:
-                        errors.append(f"Row {srow.row_number}: {srow.validation_error}")
-                        skipped += 1
-                        writebacks.append(SheetWriteBack(
-                            row_number=srow.row_number, status="ERROR", error=srow.validation_error
-                        ))
+                        if not strict:
+                            errors.append(f"Row {srow.row_number}: {srow.validation_error}")
+                        diagnostic(srow, "INVALID" if strict else "ERROR", srow.validation_error)
+                        continue
+                    if strict and not srow.website_url:
+                        diagnostic(srow, "MISSING", "Missing website. Enter the company's public website URL.")
                         continue
                     if srow.canonical_key in first_row_for_key:
-                        dupes += 1
-                        skipped += 1
-                        if srow.existing_status == "DUPLICATE" and not srow.force_refresh and not srow.existing_fit_call:
-                            continue
                         first_row = first_row_for_key[srow.canonical_key]
-                        writebacks.append(
-                            SheetWriteBack(
-                                row_number=srow.row_number,
-                                status="DUPLICATE",
-                                error=f"Duplicate of row {first_row} ({srow.canonical_key})",
-                                clear_force_refresh=srow.force_refresh,
-                            )
-                        )
+                        if strict and not compatible_names(inputs[first_row].name, srow.name):
+                            diagnostic(srow, "MISMATCH", f"Company name conflicts with row {first_row}. Verify the website.")
+                            continue
+                        dupes += 1
+                        diagnostic(srow, "DUPLICATE", f"Duplicate of row {first_row} ({srow.canonical_key})")
                         continue
-                    first_row_for_key[srow.canonical_key] = srow.row_number
 
                     with session_scope() as session:
                         existing = session.execute(
                             select(Company).where(Company.canonical_key == srow.canonical_key)
                         ).scalar_one_or_none()
 
+                        if strict and existing and not compatible_names(existing.name, srow.name):
+                            diagnostic(srow, "MISMATCH", "Different company already registered for this domain. Verify the name and URL.")
+                            continue
+                        first_row_for_key[srow.canonical_key] = srow.row_number
                         if existing is None:
                             company = Company(
                                 canonical_key=srow.canonical_key,
@@ -306,13 +320,17 @@ async def run_pipeline(
                                 latest = session.scalar(select(Verdict).where(
                                     Verdict.company_id == cid, Verdict.is_latest.is_(True)
                                 ))
-                                if latest is None or (srow.force_refresh and latest.synced_to_sheet_at):
+                                if (
+                                    latest is None or (srow.force_refresh and latest.synced_to_sheet_at)
+                                    or (strict and latest.prompt_version != prompt_version_for(settings.fit_profile))
+                                    or (not strict and latest.prompt_version.startswith(("b2b-", "software-")))
+                                ):
                                     existing.status = "pending"
                                 elif (
                                     not latest.synced_to_sheet_at
-                                    or srow.existing_status != "DONE"
-                                    or srow.existing_fit_call != latest.fit_call
-                                    or srow.existing_run_id != latest.run_id[:8]
+                                    or srow.existing_output != _verdict_to_writeback(
+                                        srow.row_number, latest, latest.run_id
+                                    ).output_values()
                                 ):
                                     writebacks.append(_verdict_to_writeback(
                                         srow.row_number, latest, latest.run_id, clear_force=srow.force_refresh
@@ -499,6 +517,8 @@ async def analyze_single_company(
         raise RunAlreadyInProgressError(active)
     try:
         norm_url = normalize_url(website_url)
+        if settings.fit_profile != "lh2" and not norm_url:
+            raise ValueError("Enter a valid public website URL.")
         canonical_key = build_canonical_key(name, norm_url)
         content_hash = compute_content_hash(name, norm_url, notes)
 
@@ -522,6 +542,8 @@ async def analyze_single_company(
                 company_id = company.id
                 row_num = None
             else:
+                if settings.fit_profile != "lh2" and not compatible_names(existing.name, name):
+                    raise ValueError("Company name conflicts with the registered domain.")
                 if existing.notes is not None and notes is None:
                     notes = existing.notes
                     content_hash = compute_content_hash(name, norm_url or existing.website_url, notes)

@@ -85,9 +85,25 @@ async def _call_gemini(
     return text, int((time.monotonic() - start) * 1000)
 
 
-def _strict_verdict_schema() -> dict:
-    """Use the same required fields and enums for generation and validation."""
+def _strict_verdict_schema(user_prompt: str = "") -> dict:
+    """Constrain generation to the passage IDs actually offered to this model."""
     schema = LLMVerdictDraft.model_json_schema()
+    # Put evidence first so the model selects observations before a decision.
+    props = schema["properties"]
+    schema["properties"] = {"evidence": props["evidence"], **props}
+    bundle = user_prompt.partition("<untrusted_signal_data>\n")[2].partition("\n</untrusted_signal_data>")[0]
+    if bundle:
+        sources = json.loads(bundle)["signals"]
+        refs = [s["signal_ref"] for s in sources if s["passages"]]
+        ids = [pid for s in sources for pid in s["passages"]]
+        if refs and ids:
+            evidence = schema["$defs"]["EvidenceItem"]
+            fields = evidence["properties"]
+            fields["signal_ref"]["enum"] = refs
+            fields["quote_or_fact"]["enum"] = ids
+            evidence["properties"] = {
+                "signal_ref": fields["signal_ref"], "quote_or_fact": fields["quote_or_fact"], **fields,
+            }
     for obj in [schema, *schema.get("$defs", {}).values()]:
         obj["additionalProperties"] = False
         obj["required"] = list(obj["properties"])
@@ -121,12 +137,20 @@ async def _call_openai_compat(
     }
 
     if base_url.startswith("https://api.groq.com/") and model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}:
-        body["response_format"] = _strict_verdict_schema()
-        body["reasoning_effort"] = "low"
+        body["response_format"] = _strict_verdict_schema(user_prompt)
+        body["reasoning_effort"] = "medium"
 
     start = time.monotonic()
     async with httpx.AsyncClient(timeout=httpx.Timeout(22.0)) as client:
         resp = await client.post(endpoint, headers=headers, json=body)
+        if resp.status_code == 429:
+            # Stay within the outer provider budget. Defer long or date-based
+            # waits to a later run rather than ignoring the server's limit.
+            delay = resp.headers.get("Retry-After", "1").strip()
+            if delay.isascii() and delay.isdecimal() and len(delay) <= 2 and int(delay) <= 5:
+                logger.warning("LLM returned HTTP 429. Retrying once after %ss.", delay)
+                await asyncio.sleep(int(delay))
+                resp = await client.post(endpoint, headers=headers, json=body)
         if resp.status_code == 400 and body["response_format"]["type"] == "json_schema":
             error = resp.json().get("error", {})
             if error.get("code") == "json_validate_failed":
@@ -173,15 +197,14 @@ async def invoke_llm_with_fallback(
     if settings.groq_api_key.strip():
         groq_key = settings.groq_api_key.strip()
         groq_model = settings.groq_model.strip() or "openai/gpt-oss-20b"
-        attempts.append(
-            (
-                "groq",
-                groq_model,
-                lambda m=groq_model: _call_openai_compat(
-                    "https://api.groq.com/openai/v1", groq_key, m, system_prompt, user_prompt
-                ),
-            )
-        )
+        for model in dict.fromkeys((groq_model, settings.groq_fallback_model.strip())):
+            if model:
+                attempts.append((
+                    "groq", model,
+                    lambda m=model: _call_openai_compat(
+                        "https://api.groq.com/openai/v1", groq_key, m, system_prompt, user_prompt
+                    ),
+                ))
 
     if (
         settings.openai_compat_base_url.strip()
@@ -207,8 +230,16 @@ async def invoke_llm_with_fallback(
     errors: list[str] = []
     for provider, model, fn in attempts:
         try:
-            raw_text, latency_ms = await asyncio.wait_for(fn(), timeout=min(30.0, 55.0 / len(attempts)))
-            draft = _parse_draft(raw_text)
+            # One schema repair attempt shares this model's time budget.
+            async with asyncio.timeout(min(30.0, 55.0 / len(attempts))):
+                raw_text, latency_ms = await fn()
+                try:
+                    draft = _parse_draft(raw_text)
+                except (ValidationError, ValueError):
+                    logger.warning("%s/%s returned invalid JSON. Retrying once.", provider, model)
+                    raw_text, retry_ms = await fn()
+                    latency_ms += retry_ms
+                    draft = _parse_draft(raw_text)
             return LLMCallResult(
                 draft=draft,
                 provider=provider,

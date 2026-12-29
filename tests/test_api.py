@@ -136,6 +136,17 @@ def test_trigger_cooldown_lock_and_api_key(client: TestClient, test_settings: Se
     assert r_auth.json()["trigger_type"] == "github_actions"
 
 
+def test_old_verdict_stays_in_history_after_failed_update(client: TestClient) -> None:
+    cid = _seed_company()
+    with session_scope() as session:
+        session.get(Company, cid).status = "error"
+    assert client.get("/api/stats").json()["judged_companies"] == 0
+    assert not client.get("/api/companies?fit_call=STRONG_FIT").json()
+    detail = client.get(f"/api/companies/{cid}").json()
+    assert detail["latest_verdict"] is None
+    assert len(detail["verdict_history"]) == 1
+
+
 def test_sheets_status_when_unconfigured(client: TestClient) -> None:
     r = client.get("/api/sheets/status")
     assert r.status_code == 200

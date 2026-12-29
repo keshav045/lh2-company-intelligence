@@ -7,7 +7,7 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     )
 
     # App
+    fit_profile: Literal["lh2", "b2b", "software"] = "lh2"
     app_env: str = "development"
     app_name: str = "LH2 Company Intelligence Agent"
     log_level: str = "INFO"
@@ -35,6 +36,7 @@ class Settings(BaseSettings):
 
     # Google Sheets
     local_demo_csv: bool = False
+    expose_sheet_url: bool = False
     google_sheet_id: str = ""
     google_sheet_worksheet: str = "Sheet1"
     google_service_account_json: str = ""
@@ -47,6 +49,8 @@ class Settings(BaseSettings):
 
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-20b"
+
+    groq_fallback_model: str = "openai/gpt-oss-120b"
 
     openai_compat_base_url: str = ""
     openai_compat_api_key: str = ""
@@ -118,7 +122,7 @@ class Settings(BaseSettings):
 
     @property
     def google_sheet_url(self) -> str | None:
-        if not self.google_sheet_id.strip():
+        if not self.expose_sheet_url or not self.google_sheet_id.strip():
             return None
         return f"https://docs.google.com/spreadsheets/d/{self.google_sheet_id.strip()}/edit"
 

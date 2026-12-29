@@ -6,6 +6,7 @@ import logging
 import re
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -28,6 +29,21 @@ _DATA_ROLE_RE = re.compile(
 )
 
 
+def _board_identity(link: str) -> tuple[str, str] | None:
+    try:
+        u = urlsplit(link)
+        provider = {
+            "boards.greenhouse.io": "greenhouse", "job-boards.greenhouse.io": "greenhouse",
+            "jobs.lever.co": "lever", "jobs.ashbyhq.com": "ashby",
+        }.get(u.hostname or "")
+    except ValueError:
+        return None
+    slug = u.path.strip("/").split("/")[0].lower()
+    if provider and u.scheme in {"http", "https"} and re.fullmatch("[a-z0-9_.-]+", slug):
+        return provider, slug
+    return None
+
+
 def _extract_ats_targets(discovered_links: list[str], name: str, domain: str | None) -> list[tuple[str, str]]:
     """Build ordered (provider, slug) candidates from discovered links first, then guesses."""
     targets: list[tuple[str, str]] = []
@@ -40,12 +56,8 @@ def _extract_ats_targets(discovered_links: list[str], name: str, domain: str | N
             targets.append((provider, cleaned))
 
     for link in discovered_links:
-        if m := re.search(r"greenhouse\.io/([A-Za-z0-9_.-]+)", link, re.I):
-            _add("greenhouse", m.group(1))
-        elif m := re.search(r"jobs\.lever\.co/([A-Za-z0-9_.-]+)", link, re.I):
-            _add("lever", m.group(1))
-        elif m := re.search(r"jobs\.ashbyhq\.com/([A-Za-z0-9_.-]+)", link, re.I):
-            _add("ashby", m.group(1))
+        if pair := _board_identity(link):
+            _add(*pair)
 
     for slug in guess_org_slugs(name, domain)[:2]:
         _add("ashby", slug)
@@ -160,7 +172,10 @@ async def enrich_ats_hiring(
                 continue
 
             if parsed.get("total_roles", 0) > 0:
-                linked = any(f"/{slug}" in link.lower() for link in ctx.discovered_ats_links)
+                linked = next((link for link in ctx.discovered_ats_links if _board_identity(link) == (provider, slug)), None)
+                if linked:
+                    parsed["verification_link"] = linked
+                    parsed["link_source"] = ctx.ats_link_sources.get(linked)
                 parsed["matched_by"] = "site_link" if linked else "slug_guess"
                 board_url = parsed["board_url"]
                 summary = (

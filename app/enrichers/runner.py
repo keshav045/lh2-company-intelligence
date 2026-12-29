@@ -11,6 +11,7 @@ import httpx
 from app.config import Settings
 from app.enrichers.ats_hiring import enrich_ats_hiring
 from app.enrichers.base import CompanyContext, SignalResult
+from app.enrichers.encyclopedia import enrich_encyclopedia
 from app.enrichers.github_public import enrich_github_public
 from app.enrichers.hn_news import enrich_hn_news
 from app.enrichers.huggingface_public import enrich_huggingface_public
@@ -97,4 +98,12 @@ async def collect_company_signals(ctx: CompanyContext, settings: Settings) -> li
             ),
         )
 
+    needs_profile = (
+        settings.fit_profile == "software" and sig1.status in {"ok", "blocked"}
+    ) or (settings.fit_profile == "b2b" and sig1.status == "blocked")
+    if needs_profile:
+        secondary.append(await _run_with_timeout(
+            "SIG-6", "encyclopedia", "playwright_chromium",
+            lambda: enrich_encyclopedia(ctx, settings), min(28, settings.signal_timeout_seconds),
+        ))
     return [sig1, *secondary]

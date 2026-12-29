@@ -19,16 +19,18 @@ logger = logging.getLogger(__name__)
 def _story_matches_company(hit: dict[str, Any], name_lower: str, domain: str | None) -> bool:
     title = str(hit.get("title") or "").lower()
     url = str(hit.get("url") or "").lower()
+    # On shared platforms the article may be about a tenant, not the host.
     if domain in {"github.com", "huggingface.co", "youtube.com", "medium.com"}:
-        return domain.split(".")[0] in re.sub(r"[^a-z0-9]", "", title)
+        brand = domain.split(".")[0]
+        return bool(re.search(rf"(?<!\w){brand}(?!\w)", title.replace("hugging face", "huggingface")))
     if domain:
         story_domain = extract_domain(url)
         if story_domain and (story_domain == domain or story_domain.endswith("." + domain)):
             return True
-    # Strict name match (avoid noise for very short words)
-    if len(name_lower) >= 4 and re.search(rf"\b{re.escape(name_lower)}\b", title):
-        return True
-    return bool(len(name_lower) >= 2 and domain and f"({domain})" in title)
+        # "Linear" and "Apple" occur in unrelated headlines. A title alone
+        # must identify the domain explicitly when the input supplied one.
+        return bool(re.search(rf"(?<![\w.-]){re.escape(domain)}(?![\w.-])", title))
+    return len(name_lower) >= 4 and bool(re.search(rf"\b{re.escape(name_lower)}\b", title))
 
 
 async def enrich_hn_news(
@@ -55,12 +57,13 @@ async def enrich_hn_news(
         timeout=httpx.Timeout(10.0),
         headers={"User-Agent": settings.http_user_agent, "Accept": "application/json"},
     )
-    search_url = f"https://hn.algolia.com/api/v1/search?query={query}&tags=story&hitsPerPage=12"
+    params = {"query": query, "tags": "story", "hitsPerPage": 12}
+    search_url = str(httpx.URL("https://hn.algolia.com/api/v1/search", params=params))
 
     try:
         resp = await http.get(
             "https://hn.algolia.com/api/v1/search",
-            params={"query": query, "tags": "story", "hitsPerPage": 12},
+            params=params,
         )
         if resp.status_code == 429:
             return SignalResult(
@@ -138,7 +141,8 @@ async def enrich_hn_news(
             status="ok",
             source_url=stories[0]["hn_url"] or search_url,
             summary=truncate(summary, 360),
-            data={"query": query, "matched_count": len(matched), "top_stories": stories},
+            data={"query": query, "matched_count": len(matched), "top_stories": stories,
+                  "matched_by": "domain" if ctx.domain else "name_only"},
             elapsed_ms=int((time.monotonic() - start) * 1000),
             observed_urls=list(dict.fromkeys(observed_urls)),
         )

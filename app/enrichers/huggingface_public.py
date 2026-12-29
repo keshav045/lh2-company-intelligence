@@ -28,7 +28,10 @@ async def enrich_huggingface_public(
         headers={"User-Agent": settings.http_user_agent, "Accept": "application/json"},
     )
 
-    candidates = list(dict.fromkeys(ctx.discovered_hf_orgs + guess_org_slugs(ctx.name, ctx.domain)))
+    guesses = guess_org_slugs(ctx.name, ctx.domain)
+    aliases = {s.lower().replace("-", "") for s in guesses}
+    linked = [s for s in ctx.discovered_hf_orgs if s.lower().replace("-", "") in aliases]
+    candidates = list(dict.fromkeys(linked + guesses))
     # On a hosting platform, trending links belong to third parties.
     if ctx.domain == "huggingface.co":
         candidates = ["huggingface"]
@@ -103,7 +106,7 @@ async def enrich_huggingface_public(
 
             data = {
                 "org_slug": slug,
-                "matched_by": "site_link" if slug in ctx.discovered_hf_orgs or ctx.domain == "huggingface.co" else "slug_guess",
+                "matched_by": "site_link" if slug in linked or ctx.domain == "huggingface.co" else "slug_guess",
                 "org_url": org_url,
                 "models_sampled": len(models),
                 "datasets_sampled": len(datasets),

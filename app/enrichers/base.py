@@ -110,6 +110,7 @@ class CompanyContext:
     discovered_github_orgs: list[str] = field(default_factory=list)
     discovered_hf_orgs: list[str] = field(default_factory=list)
     discovered_ats_links: list[str] = field(default_factory=list)
+    ats_link_sources: dict[str, str] = field(default_factory=dict)
     discovered_careers_urls: list[str] = field(default_factory=list)
 
 

@@ -90,13 +90,12 @@ async def enrich_github_public(
                 continue
 
             candidate = resp.json()
-            # Guard against matching an unrelated org on a guessed slug
-            if slug.lower() not in discovered_set and ctx.domain:
-                blog = candidate.get("blog") or ""
-                if blog and not _blog_matches_domain(blog, ctx.domain):
-                    continue
-                if not blog:
-                    continue
+            # A linked partner's profile can explicitly belong to another site.
+            blog = (candidate.get("blog") or "").strip()
+            if blog and ctx.domain and not _blog_matches_domain(blog, ctx.domain):
+                continue
+            if slug.lower() not in discovered_set and ctx.domain and not blog:
+                continue
 
             org_data = candidate
             matched_login = candidate.get("login") or slug

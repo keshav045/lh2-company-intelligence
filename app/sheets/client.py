@@ -54,6 +54,8 @@ class SheetInputRow:
     force_col_idx: int | None = None
     existing_run_id: str = ""
     validation_error: str = ""
+    existing_error: str = ""
+    existing_output: tuple[str, ...] = ()
 
 
 @dataclass
@@ -76,6 +78,14 @@ class SheetWriteBack:
     clear_force_refresh: bool = False
     # Optimistic concurrency check against the input read before enrichment.
     expected_input: SheetInputRow | None = None
+
+    def output_values(self) -> tuple[str, ...]:
+        """One field order for writes and comparisons with previously synced cells."""
+        return tuple(str(value if value is not None else "").strip() for value in (
+            self.status, self.fit_call, self.fit_track, self.confidence, self.reasoning,
+            self.evidence, self.follow_up_question, self.signals_ok, self.grounding,
+            self.last_checked, self.run_id, self.error,
+        ))
 
 
 def col_index_to_letter(index_zero_based: int) -> str:
@@ -127,6 +137,7 @@ def _with_sheets_retry(fn, retries: int = 3):  # type: ignore[no-untyped-def]
             retryable = any(code in msg for code in ("429", "500", "502", "503", "quota", "rate limit", "temporar"))
             if not retryable or attempt == retries - 1:
                 raise
+            logger.warning("Transient Sheets failure. Retrying in %ss (attempt %d/%d).", delay, attempt + 2, retries)
             time.sleep(delay)
             delay *= 2
     raise last_exc  # type: ignore[misc]
@@ -206,6 +217,8 @@ def parse_sheet_values(values: list[list[str]]) -> tuple[list[SheetInputRow], di
                 force_col_idx=force_col,
                 existing_run_id=_cell(header_map.get("run id")),
                 validation_error=validation_error,
+                existing_error=_cell(header_map.get("error")),
+                existing_output=tuple(_cell(header_map.get(_norm_header(h))) for h in OUTPUT_COLUMNS),
             )
         )
 
@@ -219,30 +232,14 @@ def build_batch_updates(
 ) -> list[dict[str, Any]]:
     """Build Sheets API batch_update payload updating only managed output columns."""
     data: list[dict[str, Any]] = []
-    col_values = {
-        "status": "status",
-        "fit call": "fit_call",
-        "fit track": "fit_track",
-        "confidence": "confidence",
-        "reasoning": "reasoning",
-        "evidence": "evidence",
-        "follow-up question": "follow_up_question",
-        "signals ok": "signals_ok",
-        "grounding": "grounding",
-        "last checked (utc)": "last_checked",
-        "run id": "run_id",
-        "error": "error",
-    }
-
     for item in updates:
         row_num = item.row_number
-        for norm_name, attr in col_values.items():
-            col_idx = header_map.get(norm_name)
+        for name, val in zip(OUTPUT_COLUMNS, item.output_values(), strict=True):
+            col_idx = header_map.get(_norm_header(name))
             if col_idx is None:
                 continue
             letter = col_index_to_letter(col_idx)
-            val = getattr(item, attr)
-            data.append({"range": f"{letter}{row_num}", "values": [["" if val is None else str(val)]]})
+            data.append({"range": f"{letter}{row_num}", "values": [[val]]})
 
         if item.clear_force_refresh and force_col_idx is not None:
             letter = col_index_to_letter(force_col_idx)
@@ -310,8 +307,11 @@ class GoogleSheetsClient:
         """Read all rows from the configured Google Sheet and ensure output columns exist."""
         ws = self._get_worksheet()
         values = _with_sheets_retry(lambda: ws.get_all_values())
-        if not values:
+        # gspread 6.2 can represent a completely empty tab as one empty row.
+        # A missing header above real data must still fail validation.
+        if not values or values == [[]]:
             self._header_map = self._ensure_output_headers(ws, [])
+            self._force_col_idx = _find_col(self._header_map, _FORCE_ALIASES)
             return []
 
         rows, header_map, raw_headers = parse_sheet_values(values)
@@ -364,7 +364,15 @@ class GoogleSheetsClient:
             _ = _with_sheets_retry(lambda: ws.row_values(1))
             return True, "ok"
         except Exception as exc:
-            return False, truncate(str(exc), 180)
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if isinstance(exc, PermissionError) or status == 403:
+                return False, "Access denied. Check the Sheets API and share this Sheet with the service account as Editor."
+            if type(exc).__name__ == "WorksheetNotFound":
+                return False, "The configured worksheet tab was not found."
+            if status == 429:
+                return False, "Google Sheets rate limit reached. Retry shortly."
+            # Do not publish raw provider exception messages or credential paths.
+            return False, "Could not read Google Sheets. Check the Sheet ID, credentials and connection."
 
 def pipeline_source(settings: Settings) -> GoogleSheetsClient:
     """Explicit local demo uses the same parser and managed cells as live Google Sheets."""

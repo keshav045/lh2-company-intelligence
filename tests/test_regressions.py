@@ -56,6 +56,21 @@ async def test_write_retry_uses_unsynced_verdict_even_with_old_fit_call(pipeline
     assert (await run())["sheet_rows_updated"] == 0
 
 
+@pytest.mark.parametrize("field", ["Confidence", "Fit Track", "Reasoning", "Evidence", "Follow-up Question"])
+async def test_repairs_missing_output_without_new_model_call(pipeline, field):
+    ws, calls, run = pipeline
+    await run()
+    col = ws.grid[0].index(field)
+    before = ws.grid[1][col]
+    assert before
+    ws.grid[1][col] = ""
+    result = await run()
+    assert result["companies_processed"] == 0
+    assert ws.grid[1][col] == before
+    assert calls == ["Alpha"]
+    assert (await run())["sheet_rows_updated"] == 0
+
+
 async def test_failed_force_write_does_not_spend_quota_twice(pipeline):
     ws, calls, run = pipeline
     await run()
