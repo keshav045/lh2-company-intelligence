@@ -20,6 +20,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        hide_input_in_errors=True,
         extra="ignore",
     )
 
@@ -69,6 +70,7 @@ class Settings(BaseSettings):
 
     # Pipeline & scheduler
     scheduler_enabled: bool = True
+    scheduler_run_on_start: bool = False
     scheduler_interval_minutes: int = Field(default=10, ge=1, le=1440)
     max_companies_per_run: int = Field(default=15, ge=1, le=100)
     signal_timeout_seconds: int = Field(default=25, ge=5, le=90)
@@ -83,6 +85,13 @@ class Settings(BaseSettings):
 
     # Internal: allow localhost targets ONLY in automated unit tests
     allow_private_urls_for_testing: bool = False
+
+    @field_validator("allow_private_urls_for_testing")
+    @classmethod
+    def restrict_local_browsing(cls, value: bool, info) -> bool:
+        if value and info.data.get("app_env") != "test":
+            raise ValueError("Private browser URLs are restricted to APP_ENV=test.")
+        return value
 
     @field_validator("google_sheet_id", mode="before")
     @classmethod

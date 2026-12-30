@@ -62,7 +62,7 @@ def _build_no_evidence_verdict(
         follow_up_question=question,
         grounding_status="insufficient",
         grounding_issues=[
-            "Zero enrichment signals returned status='ok'; skipped LLM call to avoid hallucination and preserve quota."
+            "No confirmed public passages were available. Skipped the LLM call to preserve quota."
         ],
         signals_ok=0,
         signals_total=len(signals),

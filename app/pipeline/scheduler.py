@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -30,7 +31,7 @@ class PipelineScheduler:
         except RunAlreadyInProgressError as exc:
             logger.info("Scheduled tick skipped because run %s is already active.", exc.active_run_id)
         except Exception as exc:
-            logger.warning("Scheduled pipeline tick failed: %s", exc)
+            logger.warning("Scheduled pipeline tick failed (%s)", type(exc).__name__)
 
     def start(self) -> None:
         if not self.settings.scheduler_enabled:
@@ -47,6 +48,7 @@ class PipelineScheduler:
             replace_existing=True,
             max_instances=1,
             coalesce=True,
+            **({"next_run_time": datetime.now(UTC)} if self.settings.scheduler_run_on_start else {}),
         )
         self._scheduler.start()
         logger.info(

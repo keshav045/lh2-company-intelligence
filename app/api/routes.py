@@ -8,17 +8,31 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
+from fastapi.responses import JSONResponse
 from sqlalchemy import desc, select
 
 from app.config import Settings, get_settings
-from app.db import check_db_health, get_active_lock, session_scope
+from app.db import check_db_health, get_active_lock, release_pipeline_lock, session_scope
 from app.judge.rubric import FIT_RUBRIC
 from app.models import Company, PipelineRun, Signal, Verdict, new_uuid
+from app.pipeline.lease import RunLease
 from app.pipeline.orchestrator import (
     RunAlreadyInProgressError,
     analyze_single_company,
+    reserve_run,
     run_pipeline,
+    run_uploaded_companies,
 )
 from app.schemas import (
     AnalyzeCompanyRequest,
@@ -29,7 +43,9 @@ from app.schemas import (
     TriggerRunRequest,
     VerdictOut,
 )
-from app.sheets.client import GoogleSheetsClient
+from app.sheets.client import GoogleSheetsClient, parse_sheet_values
+from app.sheets.excel_upload import MAX_UPLOAD_BYTES, parse_uploaded_spreadsheet
+from app.utils.normalize import extract_domain
 from app.utils.rate_limit import GlobalCooldown, SlidingWindowRateLimiter
 
 logger = logging.getLogger(__name__)
@@ -95,8 +111,8 @@ def _run_to_out(r: PipelineRun) -> RunOut:
         companies_failed=r.companies_failed,
         duplicates_detected=r.duplicates_detected,
         sheet_rows_updated=r.sheet_rows_updated,
-        error_summary=r.error_summary,
-        metadata_json=r.metadata_json or {},
+        error_summary=None if get_settings().require_trigger_key else r.error_summary,
+        metadata_json={} if get_settings().require_trigger_key else r.metadata_json or {},
     )
 
 
@@ -213,6 +229,7 @@ async def list_companies(
     status: str | None = Query(default=None),
     q: str | None = Query(default=None),
 ) -> list[CompanySummaryOut]:
+    redact = get_settings().require_trigger_key
     with session_scope() as session:
         companies = (
             session.execute(select(Company).order_by(desc(Company.updated_at))).scalars().all()
@@ -238,7 +255,7 @@ async def list_companies(
                     [
                         c.name or "",
                         c.domain or "",
-                        c.notes or "",
+                        "" if redact else c.notes or "",
                         lv.reasoning if lv else "",
                         lv.follow_up_question if lv else "",
                     ]
@@ -253,11 +270,11 @@ async def list_companies(
                     name=c.name,
                     website_url=c.website_url,
                     domain=c.domain,
-                    notes=c.notes,
+                    notes=None if redact else c.notes,
                     source=c.source,
-                    sheet_row_number=c.sheet_row_number,
+                    sheet_row_number=None if redact else c.sheet_row_number,
                     status=c.status,
-                    last_error=c.last_error,
+                    last_error=None if redact else c.last_error,
                     last_enriched_at=c.last_enriched_at,
                     last_synced_at=c.last_synced_at,
                     updated_at=c.updated_at,
@@ -269,6 +286,7 @@ async def list_companies(
 
 @router.get("/companies/{company_id}", response_model=CompanyDetailOut)
 async def get_company_detail(company_id: str) -> CompanyDetailOut:
+    redact = get_settings().require_trigger_key
     with session_scope() as session:
         c = session.get(Company, company_id)
         if c is None:
@@ -306,8 +324,8 @@ async def get_company_detail(company_id: str) -> CompanyDetailOut:
                 status=s.status,
                 source_url=s.source_url,
                 summary=s.summary,
-                data_json=s.data_json or {},
-                error_message=s.error_message,
+                data_json={} if redact else s.data_json or {},
+                error_message=None if redact else s.error_message,
                 elapsed_ms=s.elapsed_ms,
                 fetched_at=s.fetched_at,
             )
@@ -320,11 +338,11 @@ async def get_company_detail(company_id: str) -> CompanyDetailOut:
             name=c.name,
             website_url=c.website_url,
             domain=c.domain,
-            notes=c.notes,
+            notes=None if redact else c.notes,
             source=c.source,
-            sheet_row_number=c.sheet_row_number,
+            sheet_row_number=None if redact else c.sheet_row_number,
             status=c.status,
-            last_error=c.last_error,
+            last_error=None if redact else c.last_error,
             last_enriched_at=c.last_enriched_at,
             last_synced_at=c.last_synced_at,
             updated_at=c.updated_at,
@@ -360,6 +378,7 @@ async def _background_run(
     trigger_type: str,
     force: bool,
     retry_failed: bool,
+    reserved_owner: str | None = None,
 ) -> None:
     try:
         await run_pipeline(
@@ -368,13 +387,17 @@ async def _background_run(
             force=force,
             retry_failed=retry_failed,
             run_id=run_id,
+            reserved_owner=reserved_owner,
         )
     except RunAlreadyInProgressError as exc:
         _finish_interrupted_run(run_id, str(exc))
         logger.info("Background run %s skipped because another run acquired lock.", run_id)
     except Exception as exc:
         _finish_interrupted_run(run_id, "Internal error starting run.")
-        logger.exception("Background run %s crashed: %s", run_id, exc)
+        logger.error("Background run %s crashed (%s)", run_id, type(exc).__name__)
+    finally:
+        if reserved_owner:
+            release_pipeline_lock(reserved_owner)
 
 
 def _finish_interrupted_run(run_id: str, reason: str) -> None:
@@ -400,6 +423,10 @@ async def trigger_pipeline_run(
     if settings.require_trigger_key and not authenticated:
         raise HTTPException(status_code=401, detail="Valid X-Trigger-Key header required.")
 
+    payload = body or TriggerRunRequest()
+    if payload.force and not authenticated:
+        raise HTTPException(status_code=401, detail="Force refresh requires a valid X-Trigger-Key.")
+
     active_lock = get_active_lock()
     if active_lock is not None:
         raise HTTPException(
@@ -417,33 +444,37 @@ async def trigger_pipeline_run(
                 headers={"Retry-After": str(retry_after)},
             )
 
-    payload = body or TriggerRunRequest()
-    if payload.force and settings.trigger_api_key and not authenticated:
-        raise HTTPException(status_code=401, detail="Force refresh requires a valid X-Trigger-Key.")
     trigger_type = "github_actions" if (authenticated and x_trigger_source == "github_actions") else (
         "dashboard" if x_trigger_source == "dashboard" else "manual_api"
     )
     run_id = new_uuid()
 
-    # Pre-insert queued record so immediate status polls never hit 404
-    with session_scope() as session:
-        session.add(
-            PipelineRun(
-                id=run_id,
-                trigger_type=trigger_type,
-                status="queued",
-                metadata_json={"force": payload.force, "retry_failed": payload.retry_failed},
+    owner = reserve_run(settings, run_id)
+    lease = RunLease(owner, run_id, settings.stale_lock_minutes)
+    try:
+        # Pre-insert queued record so immediate status polls never hit 404
+        with lease.transaction() as session:
+            session.add(
+                PipelineRun(
+                    id=run_id,
+                    trigger_type=trigger_type,
+                    status="queued",
+                    metadata_json={"force": payload.force, "retry_failed": payload.retry_failed},
+                )
             )
-        )
 
-    background_tasks.add_task(
-        _background_run,
-        settings,
-        run_id,
-        trigger_type,
-        payload.force,
-        payload.retry_failed,
-    )
+        background_tasks.add_task(
+            _background_run,
+            settings,
+            run_id,
+            trigger_type,
+            payload.force,
+            payload.retry_failed,
+            owner,
+        )
+    except Exception:
+        release_pipeline_lock(owner)
+        raise
 
     return {
         "run_id": run_id,
@@ -480,6 +511,7 @@ async def analyze_company_endpoint(
             name=payload.name,
             website_url=payload.website_url,
             notes=payload.notes,
+            force=payload.force,
             trigger_type="on_demand_api",
         )
     except ValueError as exc:
@@ -549,13 +581,200 @@ async def refresh_company_endpoint(
 @router.get("/demo/worksheet")
 async def demo_worksheet(settings: Settings = Depends(get_settings)) -> list[list[str]]:
     """Show the saved demonstration rows. This never reads the Google Sheet."""
-    if not settings.demo_csv_enabled:
+    if settings.require_trigger_key or not settings.demo_csv_enabled:
         raise HTTPException(status_code=404, detail="Local CSV demo is disabled.")
     from pathlib import Path
 
     from app.sheets.csv_demo import DemoWorksheet
 
     return await asyncio.to_thread(DemoWorksheet(Path("data/demo_companies.csv")).get_all_values)
+
+
+async def _background_upload_run(
+    settings: Settings,
+    run_id: str,
+    company_ids: list[str],
+    filename: str,
+    duplicates_detected: int,
+    reserved_owner: str,
+) -> None:
+    try:
+        await run_uploaded_companies(
+            settings,
+            company_ids,
+            run_id=run_id,
+            trigger_type="excel_upload",
+            filename=filename,
+            duplicates_detected=duplicates_detected,
+            reserved_owner=reserved_owner,
+        )
+    except RunAlreadyInProgressError:
+        _finish_interrupted_run(run_id, "Another run started. Upload the same file again to resume.")
+        logger.info("Upload run %s skipped because another run acquired lock.", run_id)
+    except Exception as exc:
+        _finish_interrupted_run(run_id, "Upload interrupted. Upload the same file again to resume.")
+        logger.error("Upload run %s crashed (%s)", run_id, type(exc).__name__)
+    finally:
+        release_pipeline_lock(reserved_owner)
+
+
+@router.post("/companies/upload")
+async def upload_companies_sheet(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    x_trigger_key: str | None = Header(default=None, alias="X-Trigger-Key"),
+    settings: Settings = Depends(get_settings),
+) -> Any:
+    """Upload an Excel (.xlsx) or CSV (.csv) company list, persist rows, and process them."""
+    authenticated = _is_valid_trigger_key(x_trigger_key, settings)
+    if settings.require_trigger_key and not authenticated:
+        raise HTTPException(status_code=401, detail="Valid X-Trigger-Key header required.")
+    if not authenticated:
+        _analyze_limiter.max_requests = settings.analyze_rate_limit_per_hour
+        allowed, retry_after = _analyze_limiter.allow(_client_ip(request))
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit exceeded. Retry in {retry_after}s.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    if get_active_lock() is not None:
+        raise HTTPException(status_code=409, detail="A run is in progress. Upload again when it finishes.")
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File is too large. Upload a file under 5 MB.")
+
+    filename = file.filename or "upload.xlsx"
+    try:
+        grid = await asyncio.to_thread(parse_uploaded_spreadsheet, filename, content)
+        parsed_rows, _, _ = parse_sheet_values(grid)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if not parsed_rows:
+        raise HTTPException(status_code=422, detail="No company rows found. Include 'Company Name' and 'Website' columns.")
+
+    seen_keys: set[str] = set()
+    to_process_ids: list[str] = []
+    added = 0
+    updated = 0
+    already_done = 0
+    duplicates = 0
+    invalid = 0
+
+    # Parsing can take seconds. Acquire after it finishes, before the first upsert.
+    run_id = new_uuid()
+    owner = reserve_run(settings, run_id)
+    lease = RunLease(owner, run_id, settings.stale_lock_minutes)
+    scheduled = False
+    try:
+        with lease.transaction() as session:
+            for row in parsed_rows:
+                if row.validation_error or (settings.fit_profile != "lh2" and not row.website_url):
+                    invalid += 1
+                    continue
+                if row.canonical_key in seen_keys:
+                    duplicates += 1
+                    continue
+                seen_keys.add(row.canonical_key)
+
+                existing = session.scalar(select(Company).where(Company.canonical_key == row.canonical_key))
+                if existing is None:
+                    c = Company(
+                        canonical_key=row.canonical_key,
+                        name=row.name,
+                        website_url=row.website_url,
+                        domain=extract_domain(row.website_url),
+                        notes=row.notes,
+                        source="upload",
+                        content_hash=row.content_hash,
+                        status="pending",
+                    )
+                    session.add(c)
+                    session.flush()
+                    to_process_ids.append(c.id)
+                    added += 1
+                else:
+                    changed = existing.content_hash != row.content_hash
+                    # An upload must not silently replace the authoritative Sheet input.
+                    if existing.sheet_row_number is not None:
+                        if changed or row.force_refresh:
+                            invalid += 1
+                        else:
+                            already_done += 1
+                        continue
+                    if changed or row.force_refresh:
+                        existing.name = row.name
+                        existing.website_url = row.website_url
+                        existing.domain = extract_domain(row.website_url)
+                        existing.notes = row.notes
+                        existing.content_hash = row.content_hash
+                        existing.status = "pending"
+                        to_process_ids.append(existing.id)
+                        updated += 1
+                    elif existing.status in {"pending", "processing", "error"}:
+                        to_process_ids.append(existing.id)
+                    else:
+                        already_done += 1
+
+        if not to_process_ids:
+            return {
+                "status": "completed",
+                "run_id": None,
+                "filename": filename,
+                "rows_found": len(parsed_rows),
+                "added": added,
+                "updated": updated,
+                "already_done": already_done,
+                "duplicates": duplicates,
+                "invalid": invalid,
+                "queued": 0,
+                "message": "No new or changed companies to analyze.",
+            }
+
+        with lease.transaction() as session:
+            session.add(
+                PipelineRun(
+                    id=run_id,
+                    trigger_type="excel_upload",
+                    status="queued",
+                    metadata_json={"filename": filename, "uploaded_count": len(to_process_ids)},
+                )
+            )
+
+        background_tasks.add_task(
+            _background_upload_run,
+            settings,
+            run_id,
+            to_process_ids,
+            filename,
+            duplicates,
+            owner,
+        )
+        scheduled = True
+    finally:
+        if not scheduled:
+            release_pipeline_lock(owner)
+
+    return JSONResponse(
+        status_code=202,
+        content={
+            "status": "queued",
+            "run_id": run_id,
+            "status_url": f"/api/runs/{run_id}",
+            "filename": filename,
+            "rows_found": len(parsed_rows),
+            "added": added,
+            "updated": updated,
+            "already_done": already_done,
+            "duplicates": duplicates,
+            "invalid": invalid,
+            "queued": len(to_process_ids),
+            "message": f"Saved {len(to_process_ids)} companies. Analyzing up to {settings.max_companies_per_run} now…",
+        },
+    )
 
 
 @router.get("/sheets/status")

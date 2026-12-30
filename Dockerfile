@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
 
 # Copy application code
 COPY app ./app
-COPY scripts ./scripts
+COPY scripts/sample_sheet_companies.csv ./scripts/sample_sheet_companies.csv
 COPY README.md ./README.md
 
 # Non-root user with writable data dir for optional local SQLite fallback

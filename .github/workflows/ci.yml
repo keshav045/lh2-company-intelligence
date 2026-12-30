@@ -15,14 +15,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: requirements-dev.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install dev dependencies
         run: |
@@ -33,10 +37,13 @@ jobs:
         run: python -m playwright install --with-deps --only-shell chromium
 
       - name: Bytecode syntax check
-        run: python -m compileall -q app tests
+        run: |
+          python -m compileall -q app tests scripts
+          node --check app/static/app.js
+          python -m pip check
 
       - name: Lint with Ruff
-        run: ruff check app tests scripts/score_verdicts.py
+        run: ruff check app tests scripts
 
       - name: Run pytest suite
         env:
@@ -50,15 +57,22 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Verify Compose manifests
+        run: |
+          docker compose config --quiet
+          GOOGLE_SERVICE_ACCOUNT_FILE=/tmp/unused-fixture.json docker compose -f docker-compose.yml -f docker-compose.key-file.yml config --quiet
 
       - name: Build Docker image (no push)
         run: docker build -t lh2-company-intel-agent:ci .
 
       - name: Check browser and database in the built container
         run: |
-          docker compose up -d db --wait
-          docker run --rm --network host \
-            -e DATABASE_URL=postgresql+psycopg://lh2:lh2password@127.0.0.1:55432/lh2_intel \
-            lh2-company-intel-agent:ci python -m app.cli status
+          docker compose up -d --wait db
+          docker run --rm -i --network host \
+            -e TEST_POSTGRES_URL=postgresql+psycopg://lh2:lh2password@127.0.0.1:55432/lh2_intel \
+            lh2-company-intel-agent:ci python - < scripts/smoke_postgres.py
           docker run --rm lh2-company-intel-agent:ci python -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"

@@ -148,6 +148,88 @@ def test_parse_and_write_updates_only_output_columns(test_settings: Settings) ->
     assert ws.grid[1][5] == "STRONG_FIT"
 
 
+def test_excel_and_csv_upload_endpoint(client, monkeypatch) -> None:
+    import io
+
+    from openpyxl import Workbook
+
+    from app.api import routes
+    from app.enrichers.base import CompanyContext, SignalResult
+    from app.schemas import VerifiedVerdict
+    from app.sheets.excel_upload import parse_uploaded_spreadsheet
+
+    # Reject unsupported file type
+    bad = client.post(
+        "/api/companies/upload",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+    )
+    assert bad.status_code == 422
+
+    # Build a real in-memory .xlsx workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Company Name", "Website", "Notes"])
+    ws.append(["Plausible", "https://plausible.io", "Analytics"])
+    ws.append(["Plausible Dup", "https://www.plausible.io/", "Duplicate"])
+    ws.append(["Bad Row", "not a url", ""])
+    buf = io.BytesIO()
+    wb.save(buf)
+    xlsx_bytes = buf.getvalue()
+
+    grid = parse_uploaded_spreadsheet("companies.xlsx", xlsx_bytes)
+    assert len(grid) == 4
+    assert grid[1][0] == "Plausible"
+
+    async def fake_run(settings, company_ids, **kwargs):
+        return {
+            "run_id": kwargs.get("run_id"),
+            "status": "completed",
+            "companies_seen": len(company_ids),
+            "companies_processed": len(company_ids),
+            "companies_skipped": 0,
+            "companies_succeeded": len(company_ids),
+            "companies_failed": 0,
+            "duplicates_detected": kwargs.get("duplicates_detected", 0),
+        }
+
+    # Ensure no external network or LLM calls happen
+    _ = (CompanyContext, SignalResult, VerifiedVerdict)
+    monkeypatch.setattr(routes, "run_uploaded_companies", fake_run)
+
+    resp = client.post(
+        "/api/companies/upload",
+        files={
+            "file": (
+                "companies.xlsx",
+                xlsx_bytes,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["added"] == 1
+    assert body["duplicates"] == 1
+    assert body["invalid"] == 1
+    assert body["run_id"]
+
+    # Confirm company persisted with source="upload"
+    listed = client.get("/api/companies").json()
+    assert len(listed) == 1
+    assert listed[0]["name"] == "Plausible"
+    assert listed[0]["source"] == "upload"
+
+    # CSV upload with same company is recognized as already saved
+    csv_resp = client.post(
+        "/api/companies/upload",
+        headers={"X-Trigger-Key": "test-secret-key"},
+        files={"file": ("list.csv", b"Company Name,Website\nPlausible,https://plausible.io\n", "text/csv")},
+    )
+    assert csv_resp.status_code == 202
+    assert csv_resp.json()["added"] == 0
+    assert csv_resp.json()["queued"] == 1
+
+
 def test_format_evidence_and_batch_update_empty_safe() -> None:
     text = format_evidence_for_sheet(
         [{"signal_ref": "SIG-1", "claim": "Active RL lab", "source_url": "https://example.com"}]

@@ -161,3 +161,38 @@ async def test_no_citation_review_and_consistent_track(test_settings, monkeypatc
     assert len(attempts) == 2
     assert (result.fit_call, result.fit_track, result.confidence) == ("WEAK_FIT", "NONE", 45)
     assert result.evidence[0].quote_or_fact == "Bakery sells fresh bread"
+
+
+@pytest.mark.parametrize("quantity", ["120", "1,020", "120.20"])
+def test_exact_text_does_not_allow_suffix_of_a_larger_number(quantity):
+    home = signal("SIG-1", "playwright_site", "https://a.example", f"We serve {quantity} users.")
+    checked = verify([home], claim="They serve 20 users.", text="20 users")
+    assert not checked.evidence and checked.fit_call == "INSUFFICIENT_DATA"
+
+
+def test_weak_source_cannot_upgrade_strong_fit():
+    from tests.test_qualification import draft
+
+    home = signal("SIG-1", "playwright_site", "https://a.example", "We train AI models.")
+    jobs = signal("SIG-2", "ats_hiring", "https://jobs.example", "Sales rep")
+    raw = draft(2)
+    raw.fit_track = "DEMAND_BUYER"
+    raw.evidence[1].strength = "weak"
+    result = verify_and_calibrate_verdict(raw, [home, jobs], llm_provider="test", llm_model="test", latency_ms=0)
+    assert result.fit_call == "MODERATE_FIT" and result.confidence <= 45
+    assert len(result.evidence) == 2
+
+
+async def test_repository_limit_is_not_evidence_of_zero_activity(test_settings):
+    ctx = CompanyContext("1", "Apex", "https://apex.example", "apex.example")
+
+    def reply(request):
+        if request.url.path.endswith("/repos"):
+            return httpx.Response(403, headers={"X-RateLimit-Remaining": "0"})
+        return httpx.Response(200, json={"login": "apex", "blog": ctx.website_url})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        result = await enrich_github_public(ctx, test_settings, http)
+    assert result.status == "rate_limited"
+    assert "ml_repos_count" not in result.data
+    assert verify([result]).fit_call == "INSUFFICIENT_DATA"

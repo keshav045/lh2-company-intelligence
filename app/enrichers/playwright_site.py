@@ -194,7 +194,10 @@ async def _extract_page_snapshot(page: Any, target_url: str, timeout_ms: int) ->
     )
 
     body_text = compact_whitespace(extracted.get("body_text", ""))
-    block_reason = detect_block_or_captcha(title, html_sample if len(body_text) < 2500 else body_text, status)
+    # Script-heavy login walls can have very little visible text.
+    block_reason = detect_block_or_captcha(title, body_text, status)
+    if not block_reason and len(body_text) < 2500:
+        block_reason = detect_block_or_captcha(title, html_sample, status)
 
     return {
         "requested_url": target_url,
@@ -242,7 +245,7 @@ async def public_page(settings: Settings):
             # Abort heavy assets to keep RAM low and avoid slow CDN waits
             async def _route_handler(route: Any) -> None:
                 req = route.request
-                if req.resource_type in {"image", "media", "font", "stylesheet"}:
+                if req.method not in {"GET", "HEAD"} or req.resource_type in {"image", "media", "font", "stylesheet"}:
                     await route.abort()
                     return
                 try:
@@ -497,14 +500,16 @@ async def enrich_playwright_site(ctx: CompanyContext, settings: Settings) -> Sig
             )
 
     except Exception as exc:
-        logger.warning("Playwright crawl failed for %s: %s", safe_url, exc)
+        # Remote browser errors may contain the WebSocket connection URL.
+        reason = f"Browser crawl failed ({type(exc).__name__})."
+        logger.warning("%s", reason)
         return SignalResult(
             signal_ref="SIG-1",
             signal_key="playwright_site",
             engine="playwright_chromium",
             status="error",
             source_url=safe_url,
-            summary=f"Browser crawl failed cleanly: {truncate(str(exc), 180)}",
-            error_message=truncate(str(exc), 400),
+            summary=reason,
+            error_message=reason,
             elapsed_ms=int((time.monotonic() - start) * 1000),
         )

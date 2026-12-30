@@ -171,3 +171,17 @@ async def test_runner_isolates_crashing_signal(test_settings: Settings, monkeypa
     assert "boom!" in (by_ref["SIG-2"].error_message or "")
     assert by_ref["SIG-1"].status == "ok"
     assert by_ref["SIG-3"].status == "ok"
+
+
+async def test_stop_probing_rate_limited_hosts(test_settings):
+    hosts = []
+
+    def reply(request):
+        hosts.append(request.url.host)
+        return httpx.Response(429)
+
+    ctx = CompanyContext("1", "Different Name", "https://alias.example", "alias.example")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+        assert (await enrich_ats_hiring(ctx, test_settings, http)).status == "rate_limited"
+        assert (await enrich_huggingface_public(ctx, test_settings, http)).status == "rate_limited"
+    assert len(hosts) == len(set(hosts)) == 4

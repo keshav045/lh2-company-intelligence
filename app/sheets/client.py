@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.config import Settings
+from app.db import LeaseLostError
 from app.utils.normalize import build_canonical_key, compute_content_hash, normalize_url, truncate
 
 logger = logging.getLogger(__name__)
@@ -125,16 +129,43 @@ def format_evidence_for_sheet(evidence: list[dict[str, Any]]) -> str:
     return truncate("\n".join(lines), 1800)
 
 
-def _with_sheets_retry(fn, retries: int = 3):  # type: ignore[no-untyped-def]
+# Each worker has its own guard, including when the same client is reused.
+_write_guard: ContextVar[Callable[[], None] | None] = ContextVar("sheet_write_guard", default=None)
+
+
+@contextmanager
+def guard_sheet_writes(check: Callable[[], None]) -> Iterator[None]:
+    token = _write_guard.set(check)
+    try:
+        yield
+    finally:
+        _write_guard.reset(token)
+
+
+def _checked_write(fn: Callable[[], Any]) -> Any:
+    guard = _write_guard.get()
+    if guard is not None:
+        guard()
+    return fn()
+
+
+def _with_sheets_retry(fn, retries: int = 3, *, writing: bool = False):  # type: ignore[no-untyped-def]
     delay = 1.0
     last_exc: Exception | None = None
     for attempt in range(retries):
         try:
-            return fn()
+            return _checked_write(fn) if writing else fn()
+        except LeaseLostError:
+            raise
         except Exception as exc:
             last_exc = exc
             msg = str(exc).lower()
-            retryable = any(code in msg for code in ("429", "500", "502", "503", "quota", "rate limit", "temporar"))
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            retryable = (
+                status in {429, 500, 502, 503, 504}
+                or isinstance(exc, (TimeoutError, ConnectionError))
+                or any(code in msg for code in ("429", "500", "502", "503", "504", "quota", "rate limit", "temporar"))
+            )
             if not retryable or attempt == retries - 1:
                 raise
             logger.warning("Transient Sheets failure. Retrying in %ss (attempt %d/%d).", delay, attempt + 2, retries)
@@ -199,7 +230,9 @@ def parse_sheet_values(values: list[list[str]]) -> tuple[list[SheetInputRow], di
         content_hash = compute_content_hash(name, website_url, notes)
 
         validation_error = ""
-        if website_raw and not website_url:
+        if "\x00" in name or "\x00" in (notes or ""):
+            validation_error = "Remove invalid control characters from the company name or notes."
+        elif website_raw and not website_url:
             validation_error = "Invalid website. Enter a valid domain or an HTTP(S) URL."
         elif len(name) > 255 or len(canonical_key) > 255 or len(website_url or "") > 1024:
             validation_error = "Company name or website is too long."
@@ -248,6 +281,30 @@ def build_batch_updates(
     return data
 
 
+class SheetWriteError(RuntimeError):
+    """A batch did not finish. Only these rows are confirmed written."""
+
+    def __init__(self, reason: str, written_rows: set[int]) -> None:
+        super().__init__(reason)
+        self.written_rows = written_rows
+
+
+def sheet_error_detail(exc: Exception) -> str:
+    """Keep provider responses, credential paths and sheet contents out of public errors."""
+    if isinstance(exc, SheetWriteError):
+        return str(exc)
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(exc, PermissionError) or status == 403:
+        return "Access denied. Check the Sheets API and Editor access."
+    if type(exc).__name__ == "WorksheetNotFound":
+        return "The configured worksheet tab was not found."
+    if isinstance(exc, ValueError) and str(exc).startswith("Google Sheet is missing"):
+        return "Missing company name column. Add a Company Name header."
+    if status == 429:
+        return "Google Sheets rate limit reached. Retry on the next poll."
+    return "Check worksheet configuration and connectivity. Retry on the next poll."
+
+
 class GoogleSheetsClient:
     """Thin authenticated wrapper around gspread for idempotent two-way Sheet sync."""
 
@@ -278,7 +335,7 @@ class GoogleSheetsClient:
         spreadsheet = _with_sheets_retry(lambda: gc.open_by_key(self.settings.google_sheet_id.strip()))
         ws_name = self.settings.google_sheet_worksheet.strip()
         # Never silently write to a different tab when the configured one is missing.
-        ws = spreadsheet.worksheet(ws_name) if ws_name else spreadsheet.sheet1
+        ws = _with_sheets_retry(lambda: spreadsheet.worksheet(ws_name) if ws_name else spreadsheet.sheet1)
         self._worksheet = ws
         return ws
 
@@ -286,7 +343,9 @@ class GoogleSheetsClient:
         headers = list(existing_headers)
         if not headers:
             headers = ["Company Name", "Website", "Notes", "Force Refresh"]
-            _with_sheets_retry(lambda: ws.update(range_name="A1", values=[headers]))
+            if getattr(ws, "col_count", len(headers)) < len(headers):
+                _with_sheets_retry(lambda: ws.resize(cols=len(headers)), writing=True)
+            _with_sheets_retry(lambda: ws.update(range_name="A1", values=[headers]), writing=True)
 
         header_map = map_headers(headers)
         missing = [col for col in OUTPUT_COLUMNS if _norm_header(col) not in header_map]
@@ -294,9 +353,9 @@ class GoogleSheetsClient:
             start_col = len(headers)
             end_col = start_col + len(missing) - 1
             if getattr(ws, "col_count", end_col + 1) < end_col + 1:
-                _with_sheets_retry(lambda: ws.resize(cols=end_col + 1))
+                _with_sheets_retry(lambda: ws.resize(cols=end_col + 1), writing=True)
             rng = f"{col_index_to_letter(start_col)}1:{col_index_to_letter(end_col)}1"
-            _with_sheets_retry(lambda: ws.update(range_name=rng, values=[missing]))
+            _with_sheets_retry(lambda: ws.update(range_name=rng, values=[missing]), writing=True)
             headers.extend(missing)
             header_map = map_headers(headers)
             logger.info("Added missing output header column(s) to Google Sheet: %s", ", ".join(missing))
@@ -315,7 +374,9 @@ class GoogleSheetsClient:
             return []
 
         rows, header_map, raw_headers = parse_sheet_values(values)
-        self._header_map = self._ensure_output_headers(ws, raw_headers)
+        # A column with no header can still contain user data.
+        width = max(map(len, values))
+        self._header_map = self._ensure_output_headers(ws, raw_headers + [""] * (width - len(raw_headers)))
         self._force_col_idx = _find_col(self._header_map, _FORCE_ALIASES)
         return rows
 
@@ -324,36 +385,46 @@ class GoogleSheetsClient:
         if not updates:
             return 0
         ws = self._get_worksheet()
-        # A reviewer may sort, delete or edit rows while Chromium is running.
-        # Defer mismatches to the next poll and never use a cached column map.
-        current = {row.row_number: row for row in self.read_company_rows()}
-        safe_updates = []
-        for item in updates:
-            expected = item.expected_input
-            row = current.get(item.row_number)
-            if row is None or (expected is not None and (
-                row.canonical_key != expected.canonical_key
-                or row.content_hash != expected.content_hash
-                or row.validation_error != expected.validation_error
-                or row.force_refresh != expected.force_refresh
-            )):
-                continue
-            safe_updates.append(item)
-        payload = build_batch_updates(safe_updates, self._header_map, self._force_col_idx)
-        if not safe_updates:
-            raise RuntimeError("Sheet inputs changed during processing. Sync deferred until next poll.")
-        if not payload:
-            return 0
+        written: set[int] = set()
 
-        # Chunk batch updates politely for very large runs
-        chunk_size = 200
-        for i in range(0, len(payload), chunk_size):
-            chunk = payload[i : i + chunk_size]
-            _with_sheets_retry(lambda c=chunk: ws.batch_update(c, value_input_option="RAW"))
+        def write_chunk(chunk: list[SheetWriteBack]) -> None:
+            # Recheck row identities and column positions on EVERY attempt.
+            # gspread also qualifies ranges in place, so never reuse its payload.
+            current = {r.row_number: r for r in self.read_company_rows()}
+            safe = []
+            for item in chunk:
+                expected = item.expected_input
+                row = current.get(item.row_number)
+                if row is None or (expected is not None and (
+                    row.canonical_key != expected.canonical_key
+                    or row.content_hash != expected.content_hash
+                    or row.validation_error != expected.validation_error
+                    or row.force_refresh != expected.force_refresh
+                )):
+                    continue
+                safe.append(item)
+            if not safe:
+                return
+            payload = build_batch_updates(safe, self._header_map, self._force_col_idx)
+            response = _checked_write(lambda: ws.batch_update(payload, value_input_option="RAW"))
+            if isinstance(response, dict) and response.get("totalUpdatedRows", len(safe)) != len(safe):
+                raise SheetWriteError("Incomplete Sheet write. Retry on the next poll.", written)
+            written.update(item.row_number for item in safe)
 
-        if len(safe_updates) != len(updates):
-            raise RuntimeError("Some Sheet inputs changed. Deferred affected rows until next poll.")
-        return len(safe_updates)
+        # Keep all 12 managed cells and the optional force flag together.
+        # Even a large repair must never clear a flag in a separate request.
+        chunk_size = 200 // (len(OUTPUT_COLUMNS) + 1)
+        for i in range(0, len(updates), chunk_size):
+            chunk = updates[i : i + chunk_size]
+            try:
+                _with_sheets_retry(lambda batch=chunk: write_chunk(batch))
+            except LeaseLostError:
+                raise
+            except Exception as exc:
+                raise SheetWriteError(sheet_error_detail(exc), written) from exc
+        if len(written) != len(updates):
+            raise SheetWriteError("Sheet inputs changed. Deferred affected rows until next poll.", written)
+        return len(written)
 
     def check_connection(self) -> tuple[bool, str]:
         """Verify Sheet credentials and access without mutating rows."""

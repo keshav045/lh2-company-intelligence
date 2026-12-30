@@ -8,12 +8,12 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, delete, event, select, text
+from sqlalchemy import Engine, create_engine, delete, event, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
-from app.models import Base, SystemLock
+from app.models import Base, PipelineRun, SystemLock
 
 logger = logging.getLogger(__name__)
 
@@ -109,8 +109,8 @@ def check_db_health() -> tuple[bool, str]:
             session.execute(text("SELECT 1"))
         return True, "ok"
     except Exception as exc:
-        logger.warning("Database health check failed: %s", exc)
-        return False, str(exc)
+        logger.warning("Database health check failed (%s)", type(exc).__name__)
+        return False, "Database connection failed."
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -149,11 +149,19 @@ def acquire_pipeline_lock(
                 )
                 result = session.execute(
                     delete(SystemLock).where(
-                        SystemLock.name == lock_name, SystemLock.expires_at <= now
+                        SystemLock.name == lock_name,
+                        SystemLock.owner_id == existing.owner_id,
+                        SystemLock.expires_at <= now,
                     ).execution_options(synchronize_session=False)
                 )
                 if result.rowcount != 1:
                     return False, existing.run_id
+                if existing.run_id:
+                    session.execute(
+                        update(PipelineRun)
+                        .where(PipelineRun.id == existing.run_id, PipelineRun.status.in_(["queued", "running"]))
+                        .values(status="failed", finished_at=now, error_summary="Worker lease expired.")
+                    )
                 session.expunge(existing)
 
             session.add(
@@ -175,21 +183,37 @@ def acquire_pipeline_lock(
             return False, (existing.run_id if existing else None)
 
 
+class LeaseLostError(RuntimeError):
+    """The current worker must stop before writing further results."""
+
+
 def refresh_pipeline_lock(
     owner_id: str,
     *,
     run_id: str | None = None,
     ttl_minutes: int = 15,
     lock_name: str = PIPELINE_LOCK_NAME,
-) -> None:
-    """Extend lease expiration while a long run is still making progress."""
+    session: Session | None = None,
+) -> bool:
+    """Renew only a live lease. In a writer transaction this also fences its commit."""
+    if session is None:
+        with session_scope() as db:
+            return refresh_pipeline_lock(
+                owner_id, run_id=run_id, ttl_minutes=ttl_minutes, lock_name=lock_name, session=db
+            )
+
     now = datetime.now(UTC)
-    with session_scope() as session:
-        existing = session.get(SystemLock, lock_name)
-        if existing and existing.owner_id == owner_id:
-            existing.expires_at = now + timedelta(minutes=ttl_minutes)
-            if run_id:
-                existing.run_id = run_id
+    conditions = [
+        SystemLock.name == lock_name,
+        SystemLock.owner_id == owner_id,
+        SystemLock.expires_at > now,
+    ]
+    if run_id is not None:
+        conditions.append(SystemLock.run_id == run_id)
+    result = session.execute(
+        update(SystemLock).where(*conditions).values(expires_at=now + timedelta(minutes=ttl_minutes))
+    )
+    return result.rowcount == 1
 
 
 def release_pipeline_lock(owner_id: str, lock_name: str = PIPELINE_LOCK_NAME) -> None:

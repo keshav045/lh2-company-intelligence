@@ -28,6 +28,14 @@ services:
         value: openai/gpt-oss-20b
       - key: TRIGGER_API_KEY
         sync: false
+      - key: REQUIRE_TRIGGER_KEY
+        value: "true"
+      - key: EXPOSE_SHEET_URL
+        value: "false"
+      - key: FIT_PROFILE
+        value: lh2
+      - key: LOCAL_DEMO_CSV
+        value: "false"
       - key: BROWSER_MODE
         value: local
       - key: BROWSER_LOW_MEMORY_MODE

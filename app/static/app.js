@@ -1,773 +1,362 @@
-/* Safe DOM-only dashboard script (zero innerHTML interpolation of untrusted data). */
-
 (() => {
   "use strict";
-
-  const SOURCE_LABELS = {
-    playwright_site: "Website",
-    ats_hiring: "Job board",
-    github_public: "GitHub",
-    huggingface_public: "Hugging Face",
-    hn_news: "Hacker News",
-    encyclopedia: "Encyclopedia",
+  const $ = id => document.getElementById(id);
+  const fits = { STRONG_FIT: "Strong fit", MODERATE_FIT: "Moderate fit", WEAK_FIT: "Weak fit", INSUFFICIENT_DATA: "Insufficient data" };
+  const tracks = { DEMAND_BUYER: "AI buyer", DATA_PARTNER: "Data partner", BOTH: "Both", NONE: "—" };
+  const sources = { playwright_site: "Company website", github_public: "GitHub", hn_news: "Hacker News", huggingface_public: "Hugging Face", ats_hiring: "Job board", encyclopedia: "Company profile" };
+  const paths = {
+    building: "M4 21V4a1 1 0 011-1h10v18M15 9h5v12M2 21h20M8 7h3M8 11h3M8 15h3M10 21v-2",
+    activity: "M2 12h5l3-9 4 18 3-9h5",
+    book: "M12 6C9 4 5 3 2 4v15c3-1 7 0 10 2 3-2 7-3 10-2V4c-3-1-7 0-10 2v15",
+    sheet: "M5 3h9l5 5v13H5zM14 3v5h5M8 11h8v7H8zM8 14.5h8M12 11v7",
+    external: "M6 18 18 6M7 6h11v11", play: "M6 4l13 8-13 8z", plus: "M12 4v16M4 12h16",
+    gauge: "M3 18a10 10 0 1118 0M12 14l5-6M11 15a1 1 0 102 0 1 1 0 10-2 0",
+    search: "M17 10.5a6.5 6.5 0 11-13 0 6.5 6.5 0 1113 0M15.5 15.5 21 21",
+    down: "M6 9l6 6 6-6", right: "M9 6l6 6-6 6", x: "M6 6l12 12M18 6 6 18",
+    filter: "M3 5h18M6 12h12M10 19h4",
+    layers: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+    refresh: "M20 5v5h-5M4 19v-5h5M20 10a8.3 8.3 0 00-15-3M4 14a8.3 8.3 0 0015 3",
+    clock: "M21 12a9 9 0 11-18 0 9 9 0 1118 0M12 7v5l3 2",
+    sort: "M8 20V4L4 8M8 4l4 4M16 4v16l4-4M16 20l-4-4",
+    asc: "M12 20V4l-6 6M12 4l6 6", desc: "M12 4v16l6-6M12 20l-6-6",
+    link: "M10 13a4 4 0 006 0l4-4a4.2 4.2 0 00-6-6l-2 2M14 11a4 4 0 00-6 0l-4 4a4.2 4.2 0 006 6l2-2",
+    copy: "M8 8h12v13H8zM4 16H3V3h12v1",
   };
-
-  const state = {
-    activeTab: "companies",
-    activeCompanyId: null,
-    pollTimer: null,
-    fitProfile: "lh2",
-    companies: [],
-    runs: [],
-    rubricLoaded: false,
-    sheetCheck: null,
-    sheetCheckAt: 0,
+  function icon(name) {
+    const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", paths[name]); svg.append(p); return svg;
+  }
+  document.querySelectorAll("[data-icon]").forEach(n => n.prepend(icon(n.dataset.icon)));
+  function node(tag, cls, ...contents) {
+    const n = document.createElement(tag); if (cls) n.className = cls;
+    for (const child of contents) if (child !== undefined && child !== null) n.append(child);
+    return n;
+  }
+  const button = (cls, click, ...contents) => {
+    const b = node("button", cls, ...contents); b.type = "button"; b.onclick = click; return b;
   };
-
-  function el(tag, attrs = {}, children = []) {
-    const node = document.createElement(tag);
-    for (const [key, val] of Object.entries(attrs)) {
-      if (val === null || val === undefined) continue;
-      if (key === "className") {
-        node.className = val;
-      } else if (key === "text") {
-        node.textContent = String(val);
-      } else if (key.startsWith("on") && typeof val === "function") {
-        node.addEventListener(key.slice(2).toLowerCase(), val);
-      } else {
-        node.setAttribute(key, String(val));
-      }
-    }
-    const list = Array.isArray(children) ? children : [children];
-    for (const child of list) {
-      if (child === null || child === undefined) continue;
-      node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
-    }
-    return node;
+  function url(raw) {
+    try { const u = new URL(raw); if (["https:", "http:"].includes(u.protocol) && !u.username && !u.password) return u; } catch { }
+    return null;
   }
-
-  function clear(node) {
-    while (node.firstChild) node.removeChild(node.firstChild);
+  function link(raw, label) {
+    const u = url(raw); if (!u) return node("span", "muted", label);
+    const a = node("a", "out", label, icon("external")); a.href = u.href; a.target = "_blank"; a.rel = "noopener noreferrer"; return a;
   }
-
-  function safeUrl(raw) {
-    if (!raw || typeof raw !== "string") return null;
-    try {
-      const parsed = new URL(raw);
-      return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function fmtDateShort(iso) {
-    if (!iso) return "—";
+  const label = value => String(value || "—").replaceAll("_", " ");
+  function date(iso) {
+    if (!iso) return null;
     const d = new Date(/[zZ]|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
-    if (Number.isNaN(d.getTime())) return "—";
-    return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    return isNaN(d) ? null : d;
   }
-
-  function fmtDateTime(iso) {
-    if (!iso) return "—";
-    const d = new Date(/[zZ]|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
-    if (Number.isNaN(d.getTime())) return "—";
-    return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  const when = iso => date(iso)?.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) || "—";
+  function relative(iso) {
+    const d = date(iso); if (!d) return "—";
+    const minutes = Math.floor((Date.now() - d.getTime()) / 60000);
+    return minutes < 1 ? "Just now" : minutes < 60 ? minutes + " min ago" : minutes < 1440 ? Math.floor(minutes / 60) + " hr ago" : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
   }
-
-  function fmtFit(val) {
-    if (val === "STRONG_FIT") return "Strong fit";
-    if (val === "MODERATE_FIT") return "Moderate fit";
-    if (val === "WEAK_FIT") return state.fitProfile === "lh2" ? "Weak fit" : "Not fit";
-    if (val === "INSUFFICIENT_DATA") return "Insufficient data";
-    return fmtLabel(val);
-  }
-
-  function fmtLabel(val) {
-    if (!val) return "—";
-    const text = String(val).replace(/_/g, " ").toLowerCase();
-    return text.charAt(0).toUpperCase() + text.slice(1);
-  }
-
-  function fmtSource(key) {
-    return SOURCE_LABELS[key] || fmtLabel(key);
-  }
-
-  function showBanner(text, kind = "info") {
-    const banner = document.getElementById("banner");
-    banner.className = `banner ${kind === "error" ? "error" : kind === "success" ? "success" : ""}`;
-    clear(banner);
-    banner.appendChild(el("span", { text }));
-    banner.appendChild(
-      el("button", {
-        type: "button",
-        className: "btn btn-ghost btn-sm",
-        text: "Dismiss",
-        onClick: () => banner.classList.add("hidden"),
-      })
-    );
-  }
-
-  function setAnalyzeOpen(open) {
-    const panel = document.getElementById("analyze-panel");
-    const btn = document.getElementById("toggle-analyze-btn");
-    panel.classList.toggle("hidden", !open);
-    btn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) {
-      document.getElementById("analyze-name").focus();
-    }
-  }
-
-  async function apiFetch(url, options = {}) {
-    const res = await fetch(url, {
-      ...options,
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    });
-    const text = await res.text();
-    let data = {};
-    try {
-      data = text ? JSON.parse(text) : {};
-    } catch {
-      data = { detail: text };
-    }
-    if (!res.ok) {
-      if (Array.isArray(data.detail)) throw new Error(data.detail.map((e) => e.msg).join(" "));
-      throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+  async function api(path, options = {}) {
+    const headers = options.body instanceof FormData ? {} : { "Content-Type": "application/json" };
+    const r = await fetch("/api/" + path, { ...options, headers: { ...headers, ...options.headers } });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data) {
+      const info = data?.detail;
+      throw Error(r.status >= 500 ? "Service unavailable. Try again shortly." : Array.isArray(info) ? info.map(d => d.msg).join(" ") : info || "Request failed. Please retry.");
     }
     return data;
   }
-
-  async function loadHealth() {
-    const badge = document.getElementById("health-badge");
+  const state = { tab: "companies", companies: [], runs: [], sort: "date", order: -1, active: null, poll: null, connected: false, ready: false, locked: false, busy: false, sheet: null, checked: 0 };
+  function notify(text, warning = false) {
+    const b = $("banner"); b.hidden = false; b.className = warning ? "warning" : "";
+    const close = button("icon", () => b.hidden = true, icon("x")); close.ariaLabel = "Dismiss";
+    b.replaceChildren(node("span", "", text), close);
+  }
+  function controls() {
+    const busy = state.busy || !!state.poll;
+    $("run-pipeline-btn").disabled = busy || state.locked || !state.connected || !state.ready;
+    $("open-analyze").disabled = $("drawer-rerun-btn").disabled = busy || state.locked || !state.ready;
+    $("run-pipeline-btn").querySelector("span").textContent = state.poll ? "Running…" : "Run pipeline";
+    for (const id of ["open-analyze", "run-pipeline-btn", "drawer-rerun-btn"]) {
+      $(id).title = state.locked ? "Requires an authenticated API request" : !state.ready ? "Model connection needed" : busy ? "An analysis is in progress" : "";
+    }
+  }
+  function syncInfo() {
+    const last = state.runs[0];
+    const desc = [last ? "Last run " + relative(last.started_at).toLowerCase() : null, state.interval ? "Every " + state.interval + " min" : null].filter(Boolean);
+    $("sync-info").replaceChildren(icon("clock"), desc.join("   ·   ") || "On demand");
+  }
+  async function health() {
+    const badge = $("health-badge");
     try {
-      const h = await apiFetch("/api/health");
-      const ok = h.status === "ok" && h.database && h.database.ok;
-      state.fitProfile = h.fit_profile || "lh2";
-
-      const isLh2 = state.fitProfile === "lh2";
-      document.getElementById("kpi-moderate-card").classList.toggle("hidden", !isLh2);
-      document.getElementById("track-filter").classList.toggle("hidden", !isLh2);
-      document.getElementById("kpi-other-label").textContent = isLh2 ? "Weak / Unclear" : "Not fit / Unclear";
-
-      if (h.sheets?.configured && !h.demo_csv && Date.now() - state.sheetCheckAt > 120000) {
-        state.sheetCheck = await apiFetch("/api/sheets/status").catch(() => ({ connected: false }));
-        state.sheetCheckAt = Date.now();
+      const h = await api("health");
+      state.interval = h.scheduler?.running ? h.scheduler.interval_minutes : null;
+      state.ready = !!(h.database?.ok && h.llm?.ready); state.locked = h.require_trigger_key;
+      $("editor-actions").hidden = $("drawer-rerun-btn").hidden = !!state.locked;
+      const a = $("sheet-link"), u = url(h.sheets?.sheet_url);
+      a.hidden = !(h.demo_csv || u);
+      a.href = h.demo_csv ? "/api/demo/worksheet" : u?.href || "#";
+      a.querySelector("span").textContent = h.demo_csv ? "Demo rows" : "Google Sheet";
+      if (h.active_run_id && !state.poll) poll(h.active_run_id);
+      syncInfo();
+      if (h.sheets?.configured && !h.demo_csv && Date.now() - state.checked > 120000) {
+        state.checked = Date.now();
+        state.sheet = await api("sheets/status").catch(() => ({ connected: false }));
       }
-      const sheet = h.sheets?.configured && !h.demo_csv ? state.sheetCheck : null;
-      const configured = h.llm?.ready && (sheet?.connected || h.demo_csv);
-      badge.className = `status-pill ${ok && configured ? "status-ok" : "status-warn"}`;
-      badge.textContent = !ok ? "Degraded" : !h.llm?.ready ? "LLM setup needed" :
-        h.demo_csv ? "Local CSV demo" : !h.sheets?.configured ? "Sheet setup needed" :
-        sheet?.connected ? "Sheet connected" : "Sheet access failed";
-
-      // Populate collapsed System details panel in footer
-      document.getElementById("meta-db").textContent = h.database?.dialect || "unknown";
-      document.getElementById("meta-browser").textContent = h.playwright?.installed
-        ? `playwright (${h.playwright.browser_mode})`
-        : "missing";
-      document.getElementById("meta-llm").textContent =
-        h.llm?.configured_providers?.length > 0 ? h.llm.configured_providers[0] : "not configured";
-      document.getElementById("meta-scheduler").textContent = h.scheduler?.running
-        ? `every ${h.scheduler.interval_minutes}m`
-        : "disabled";
-
-      const sheetLink = document.getElementById("sheet-link");
-      const sheetHref = safeUrl(h.sheets?.sheet_url);
-      document.getElementById("source-help").textContent = h.demo_csv
-        ? "Using local CSV demo. Run the pipeline or add a single company to review verdicts."
-        : sheet?.connected
-        ? "Add companies to the Google Sheet or analyze one directly to review fit and evidence."
-        : sheet?.detail || "Analyze a company directly, or connect a Google Sheet to process rows automatically.";
-
-      if (h.demo_csv) {
-        sheetLink.href = "/api/demo/worksheet";
-        sheetLink.textContent = "Demo CSV ↗";
-        sheetLink.classList.remove("hidden");
-      } else if (sheetHref) {
-        sheetLink.textContent = "Google Sheet ↗";
-        sheetLink.href = sheetHref;
-        sheetLink.classList.remove("hidden");
-      } else {
-        sheetLink.classList.add("hidden");
-      }
-
-      const runBtn = document.getElementById("run-pipeline-btn");
-      if (!state.pollTimer) {
-        runBtn.disabled = !configured || h.require_trigger_key;
-        runBtn.title = !configured ? "Connect a sheet and LLM provider to run a batch." :
-          h.require_trigger_key ? "Triggered via scheduled automation." : "";
-      }
-      if (h.active_run_id && !state.pollTimer) {
-        startPollingRun(h.active_run_id);
-      }
+      state.connected = h.demo_csv || !!(h.sheets?.configured && state.sheet?.connected);
+      badge.className = state.ready && state.connected ? "online" : "warn";
+      badge.textContent = !h.database?.ok ? "Database offline" : !state.ready ? "LLM setup needed" : h.demo_csv ? "Local CSV demo" : !h.sheets?.configured ? "Sheet setup needed" : state.connected ? "Sheet connected" : "Sheet access failed";
+      badge.title = state.connected ? "" : state.sheet?.detail || "Check Google Sheets settings.";
     } catch {
-      badge.className = "status-pill status-warn";
-      badge.textContent = "Unreachable";
+      badge.textContent = "Connection lost"; badge.className = "warn"; state.connected = state.ready = false;
+    }
+    controls();
+  }
+  const badge = key => node("span", "badge " + key, fits[key] || label(key));
+  function confidence(v) {
+    if (!v) return "—";
+    const fill = node("span"); fill.style.width = Math.min(100, Math.max(0, v.confidence)) + "%";
+    return node("div", "confidence", node("span", "meter", fill), v.confidence + "%");
+  }
+  function identity(c) {
+    const code = (c.domain || c.name).split("").reduce((seed, ch) => (seed * 31 + ch.charCodeAt(0)) % 997, 0);
+    const initials = c.name.trim().split(/\s+/).slice(0, 2).map(s => s[0]).join("").toUpperCase();
+    const mark = node("span", "mark hue" + (code % 7), initials); mark.setAttribute("aria-hidden", "true");
+    return node("div", "identity", mark, node("div", "names", node("strong", "", c.name), node("small", "", c.domain || "No website")));
+  }
+  function empty(tbody, cols, text) {
+    const cell = node("td", "empty", text); cell.colSpan = cols; tbody.replaceChildren(node("tr", "", cell));
+  }
+  function overview(list) {
+    const verdicts = list.map(c => c.latest_verdict).filter(Boolean);
+    $("kpi-total").textContent = list.length;
+    $("kpi-conf").textContent = verdicts.length ? Math.round(verdicts.reduce((sum, v) => sum + v.confidence, 0) / verdicts.length) + "%" : "—";
+    $("assessed").textContent = verdicts.length === list.length ? "" : verdicts.length + " assessed";
+    $("legend").replaceChildren(); $("bar").replaceChildren();
+    for (const [key, title] of Object.entries(fits)) {
+      const count = verdicts.filter(v => v.fit_call === key).length;
+      if (count) { const piece = node("span", key); piece.style.flex = count; $("bar").append(piece); }
+      const b = button(key, () => { $("fit-filter").value = $("fit-filter").value === key ? "" : key; renderCompanies(); }, node("i"), title, node("b", "", count));
+      b.setAttribute("aria-pressed", $("fit-filter").value === key);
+      $("legend").append(b);
     }
   }
-
-  async function loadStats() {
-    try {
-      const s = await apiFetch("/api/stats");
-      document.getElementById("kpi-total").textContent = String(s.total_companies ?? 0);
-      document.getElementById("kpi-pending").textContent = s.pending_companies
-        ? `${s.pending_companies} pending`
-        : "";
-      document.getElementById("kpi-strong").textContent = String(s.fit_counts?.STRONG_FIT ?? 0);
-      document.getElementById("kpi-moderate").textContent = String(s.fit_counts?.MODERATE_FIT ?? 0);
-      const weakInsuf = (s.fit_counts?.WEAK_FIT ?? 0) + (s.fit_counts?.INSUFFICIENT_DATA ?? 0);
-      document.getElementById("kpi-weak").textContent = String(weakInsuf);
-      document.getElementById("kpi-errors").textContent = s.error_companies
-        ? `${s.error_companies} failed`
-        : "";
-      document.getElementById("kpi-conf").textContent = s.avg_confidence != null ? `${s.avg_confidence}%` : "—";
-    } catch {
-      // Quiet on transient stats errors
-    }
-  }
-
-  function renderConfidenceCell(verdict, { showRaw = false } = {}) {
-    if (!verdict) return el("span", { className: "cell-muted", text: "—" });
-    const c = Number(verdict.confidence || 0);
-    const tier = c >= 70 ? "high" : c >= 45 ? "mid" : "low";
-    const changed = showRaw && verdict.raw_confidence !== verdict.confidence;
-    return el("div", { className: "conf-wrap" }, [
-      el("div", { className: "conf-num", text: changed ? `${c}% (raw ${verdict.raw_confidence}%)` : `${c}%` }),
-      el("div", { className: "conf-track" }, [
-        el("div", { className: `conf-fill ${tier}`, style: `width: ${Math.max(0, Math.min(100, c))}%` }),
-      ]),
-    ]);
-  }
-
-  async function loadCompanies() {
-    const tbody = document.getElementById("companies-tbody");
-    const params = new URLSearchParams();
-    const fit = document.getElementById("fit-filter").value;
-    const track = document.getElementById("track-filter").value;
-    const q = document.getElementById("search-input").value.trim();
-    if (fit) params.set("fit_call", fit);
-    if (track && state.fitProfile === "lh2") params.set("fit_track", track);
-    if (q) params.set("q", q);
-
-    try {
-      const companies = await apiFetch(`/api/companies?${params.toString()}`);
-      state.companies = companies;
-      clear(tbody);
-
-      if (!companies.length) {
-        tbody.appendChild(
-          el("tr", {}, [
-            el("td", {
-              colSpan: 6,
-              className: "empty-cell",
-              text: "No companies found. Add one above or adjust your filters.",
-            }),
-          ])
-        );
-        return;
-      }
-
-      for (const c of companies) {
-        const v = c.status === "done" ? c.latest_verdict : null;
-        const href = safeUrl(c.website_url);
-        const companyCell = el("td", {}, [
-          el("div", { className: "company-name", text: c.name }),
-          href
-            ? el("a", {
-                className: "company-domain",
-                href,
-                target: "_blank",
-                rel: "noopener noreferrer",
-                text: c.domain || href,
-                onClick: (ev) => ev.stopPropagation(),
-              })
-            : el("div", { className: "company-domain", text: c.domain || "No website" }),
-        ]);
-
-        const fitBadge = v
-          ? el("span", { className: `badge badge-${v.fit_call}`, text: fmtFit(v.fit_call) })
-          : el("span", { className: `badge badge-${c.status}`, text: fmtLabel(c.status) });
-
-        const qText = v ? v.follow_up_question : c.last_error || "Pending review";
-
-        const tr = el("tr", { className: "company-row", onClick: () => openDrawer(c.id) }, [
-          companyCell,
-          el("td", {}, [fitBadge]),
-          el("td", {}, [renderConfidenceCell(v)]),
-          el("td", {}, [el("div", { className: "q-preview", text: qText })]),
-          el("td", { className: "cell-muted", text: fmtDateShort(c.last_enriched_at || c.updated_at) }),
-          el("td", { className: "col-action" }, [
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm",
-              text: "Inspect",
-              onClick: (ev) => {
-                ev.stopPropagation();
-                openDrawer(c.id);
-              },
-            }),
-          ]),
-        ]);
-        tbody.appendChild(tr);
-      }
-    } catch (err) {
-      clear(tbody);
-      tbody.appendChild(
-        el("tr", {}, [el("td", { colSpan: 6, className: "empty-cell", text: `Unable to load companies: ${err.message}` })])
-      );
-    }
-  }
-
-  async function loadRuns() {
-    const tbody = document.getElementById("runs-tbody");
-    try {
-      const runs = await apiFetch("/api/runs?limit=30");
-      state.runs = runs;
-      clear(tbody);
-
-      if (!runs.length) {
-        tbody.appendChild(
-          el("tr", {}, [el("td", { colSpan: 6, className: "empty-cell", text: "No runs recorded yet." })])
-        );
-        return;
-      }
-
-      for (const r of runs) {
-        const processedText = r.companies_failed
-          ? `${r.companies_succeeded} ok, ${r.companies_failed} failed`
-          : `${r.companies_processed} of ${r.companies_seen}`;
-        const notesParts = [];
-        if (r.duplicates_detected) notesParts.push(`${r.duplicates_detected} duplicate`);
-        if (r.error_summary) notesParts.push(r.error_summary);
-
-        tbody.appendChild(
-          el("tr", {}, [
-            el("td", { className: "cell-muted", title: `Run ID: ${r.id}`, text: fmtDateTime(r.started_at) }),
-            el("td", { text: fmtLabel(r.trigger_type) + (r.metadata_json?.demo_csv ? " (CSV)" : "") }),
-            el("td", {}, [el("span", { className: `badge badge-${r.status}`, text: fmtLabel(r.status) })]),
-            el("td", { text: processedText }),
-            el("td", { text: r.sheet_rows_updated ? `${r.sheet_rows_updated} updated` : "—" }),
-            el("td", {}, [el("div", { className: "q-preview", text: notesParts.join(" · ") || "—" })]),
-          ])
-        );
-      }
-    } catch (err) {
-      clear(tbody);
-      tbody.appendChild(
-        el("tr", {}, [el("td", { colSpan: 6, className: "empty-cell", text: `Unable to load runs: ${err.message}` })])
-      );
-    }
-  }
-
-  async function loadRubric() {
-    if (state.rubricLoaded) return;
-    const target = document.getElementById("rubric-content");
-    try {
-      const rubric = await apiFetch("/api/rubric");
-      clear(target);
-      target.appendChild(el("h2", { text: rubric.title }));
-      target.appendChild(el("p", { className: "subtitle", text: rubric.context }));
-
-      target.appendChild(el("h3", { text: "Verdicts" }));
-      const vGrid = el("div", { className: "rubric-grid" });
-      for (const v of rubric.verdicts || []) {
-        vGrid.appendChild(
-          el("div", { className: "rubric-card" }, [
-            el("div", { style: "margin-bottom:6px;" }, [
-              el("span", { className: `badge badge-${v.key}`, text: v.label }),
-            ]),
-            el("p", { text: v.criteria }),
-          ])
-        );
-      }
-      target.appendChild(vGrid);
-
-      if (rubric.tracks && rubric.tracks.length > 0) {
-        target.appendChild(el("h3", { text: "Tracks" }));
-        const tGrid = el("div", { className: "rubric-grid" });
-        for (const t of rubric.tracks) {
-          tGrid.appendChild(
-            el("div", { className: "rubric-card" }, [
-              el("h4", { text: t.label }),
-              el("p", { text: t.description }),
-            ])
-          );
-        }
-        target.appendChild(tGrid);
-      }
-
-      if (rubric.confidence_caps && rubric.confidence_caps.length > 0) {
-        target.appendChild(
-          el("details", { className: "tech-details" }, [
-            el("summary", { text: "How confidence is calibrated" }),
-            el("table", {}, [
-              el("thead", {}, [
-                el("tr", {}, [
-                  el("th", { text: "Condition" }),
-                  el("th", { text: "Adjustment" }),
-                  el("th", { text: "Reason" }),
-                ]),
-              ]),
-              el(
-                "tbody",
-                {},
-                rubric.confidence_caps.map((row) =>
-                  el("tr", {}, [
-                    el("td", { text: row.condition }),
-                    el("td", { className: "mono", text: String(row.cap) }),
-                    el("td", { text: row.note }),
-                  ])
-                )
-              ),
-            ]),
-          ])
-        );
-      }
-      state.rubricLoaded = true;
-    } catch (err) {
-      target.textContent = `Unable to load rubric: ${err.message}`;
-    }
-  }
-
-  function renderDrawer(detail) {
-    document.getElementById("drawer-name").textContent = detail.name;
-    const meta = document.getElementById("drawer-meta");
-    clear(meta);
-    const href = safeUrl(detail.website_url);
-    if (href) {
-      meta.appendChild(
-        el("a", {
-          href,
-          target: "_blank",
-          rel: "noopener noreferrer",
-          className: "company-domain",
-          text: detail.domain || href,
-        })
-      );
-    }
-    if (detail.sheet_row_number) {
-      meta.appendChild(el("span", { text: `Row ${detail.sheet_row_number}` }));
-    }
-    if (detail.last_enriched_at) {
-      meta.appendChild(el("span", { text: `Checked ${fmtDateShort(detail.last_enriched_at)}` }));
-    }
-
-    const body = document.getElementById("drawer-body");
-    clear(body);
-
-    const v = detail.latest_verdict;
-    if (v) {
-      const verdictBadges = [
-        el("span", { className: `badge badge-${v.fit_call}`, text: fmtFit(v.fit_call) }),
-      ];
-      if (state.fitProfile === "lh2" && v.fit_track && v.fit_track !== "NONE") {
-        verdictBadges.push(el("span", { className: "badge badge-INSUFFICIENT_DATA", text: fmtLabel(v.fit_track) }));
-      }
-
-      body.appendChild(
-        el("div", { className: "verdict-summary" }, [
-          el("div", { style: "display:flex; gap:8px; flex-wrap:wrap; align-items:center;" }, verdictBadges),
-          renderConfidenceCell(v, { showRaw: v.raw_confidence !== v.confidence }),
-        ])
-      );
-
-      body.appendChild(
-        el("div", { className: "drawer-section" }, [
-          el("h3", { text: "Reasoning" }),
-          el("div", { className: "reasoning-box", text: v.reasoning }),
-        ])
-      );
-
-      body.appendChild(
-        el("div", { className: "drawer-section" }, [
-          el("h3", { text: "Follow-up question" }),
-          el("div", { className: "followup-box" }, [
-            el("span", { text: v.follow_up_question }),
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm",
-              text: "Copy",
-              onClick: async (ev) => {
-                try {
-                  await navigator.clipboard.writeText(v.follow_up_question);
-                  ev.target.textContent = "Copied";
-                  setTimeout(() => (ev.target.textContent = "Copy"), 1500);
-                } catch {
-                  ev.target.textContent = "Select text";
-                }
-              },
-            }),
-          ]),
-        ])
-      );
-
-      if (v.grounding_issues && v.grounding_issues.length > 0) {
-        body.appendChild(
-          el("div", { className: "drawer-section" }, [
-            el("div", { className: "note-box" }, [
-              el("strong", { text: "Confidence notes" }),
-              el(
-                "ul",
-                {},
-                v.grounding_issues.map((issue) => el("li", { text: issue }))
-              ),
-            ]),
-          ])
-        );
-      }
-
-      body.appendChild(
-        el("div", { className: "drawer-section" }, [
-          el("h3", { text: `Supporting evidence (${(v.evidence || []).length})` }),
-          ...(v.evidence && v.evidence.length
-            ? v.evidence.map((evItem) => {
-                const evHref = safeUrl(evItem.source_url);
-                return el("div", { className: "evidence-card" }, [
-                  el("div", { className: "evidence-source", text: fmtSource(evItem.source_type) }),
-                  el("div", { className: "evidence-claim", text: evItem.claim || "" }),
-                  evItem.quote_or_fact
-                    ? el("div", { className: "evidence-fact", text: evItem.quote_or_fact })
-                    : null,
-                  evHref
-                    ? el("a", {
-                        className: "evidence-url",
-                        href: evHref,
-                        target: "_blank",
-                        rel: "noopener noreferrer",
-                        text: evHref,
-                      })
-                    : null,
-                ]);
-              })
-            : [el("div", { className: "cell-muted", text: "No supporting citations recorded." })]),
-        ])
-      );
-    } else if (detail.last_error) {
-      body.appendChild(el("div", { className: "note-box", text: detail.last_error }));
-    } else {
-      body.appendChild(el("div", { className: "empty-cell", text: "No verdict yet for this company." }));
-    }
-
-    // Internal/diagnostic details tucked behind a single collapsed disclosure
-    const techChildren = [el("summary", { text: "Technical details" })];
-    if (v) {
-      techChildren.push(
-        el("div", {
-          className: "provenance-line",
-          text: `run=${v.run_id.slice(0, 8)} · source=${detail.source} · model=${v.llm_provider}/${v.llm_model} · prompt=${v.prompt_version} · latency=${v.latency_ms}ms · signals=${v.signals_ok}/${v.signals_total} · grounding=${v.grounding_status}`,
-        })
-      );
-    }
-    if (detail.signals && detail.signals.length > 0) {
-      for (const sig of detail.signals) {
-        techChildren.push(
-          el("details", { className: "signal-card" }, [
-            el("summary", {}, [
-              el("span", { style: "display:flex; gap:8px; align-items:center;" }, [
-                el("strong", { text: fmtSource(sig.signal_key) }),
-                el("span", { className: "mono", style: "color:#64748b;", text: `${sig.signal_ref} · ${sig.engine}` }),
-              ]),
-              el("span", { style: "display:flex; gap:8px; align-items:center;" }, [
-                el("span", { className: "mono", style: "color:#64748b;", text: `${sig.elapsed_ms}ms` }),
-                el("span", { className: `badge badge-${sig.status}`, text: fmtLabel(sig.status) }),
-              ]),
-            ]),
-            el("div", { className: "signal-body" }, [
-              el("p", { style: "margin-top:0;", text: sig.summary || "" }),
-              sig.error_message
-                ? el("p", { style: "color:#be123c;", text: sig.error_message })
-                : null,
-              safeUrl(sig.source_url)
-                ? el("p", {}, [
-                    el("a", {
-                      href: safeUrl(sig.source_url),
-                      target: "_blank",
-                      rel: "noopener noreferrer",
-                      className: "evidence-url",
-                      text: sig.source_url,
-                    }),
-                  ])
-                : null,
-              el("pre", { className: "signal-json", text: JSON.stringify(sig.data_json || {}, null, 2) }),
-            ]),
-          ])
-        );
-      }
-    }
-    body.appendChild(el("details", { className: "tech-details" }, techChildren));
-  }
-
-  async function openDrawer(companyId) {
-    state.activeCompanyId = companyId;
-    document.getElementById("drawer-backdrop").classList.remove("hidden");
-    document.getElementById("detail-drawer").classList.remove("hidden");
-    const body = document.getElementById("drawer-body");
-    clear(body);
-    body.appendChild(el("div", { className: "empty-cell", text: "Loading details…" }));
-    try {
-      const detail = await apiFetch(`/api/companies/${companyId}`);
-      if (state.activeCompanyId === companyId) renderDrawer(detail);
-    } catch (err) {
-      clear(body);
-      body.appendChild(el("div", { className: "note-box", text: err.message }));
-    }
-  }
-
-  function closeDrawer() {
-    document.getElementById("drawer-backdrop").classList.add("hidden");
-    document.getElementById("detail-drawer").classList.add("hidden");
-    state.activeCompanyId = null;
-  }
-
-  function startPollingRun(runId) {
-    if (state.pollTimer) clearInterval(state.pollTimer);
-    const btn = document.getElementById("run-pipeline-btn");
-    btn.disabled = true;
-    btn.textContent = "Running…";
-
-    state.pollTimer = setInterval(async () => {
-      try {
-        const run = await apiFetch(`/api/runs/${runId}`);
-        if (["completed", "partial_failure", "failed"].includes(run.status)) {
-          clearInterval(state.pollTimer);
-          state.pollTimer = null;
-          btn.disabled = false;
-          btn.textContent = "Run Pipeline";
-          const kind = run.status === "completed" ? "success" : "error";
-          showBanner(
-            `Run ${run.status}: ${run.companies_succeeded} succeeded, ${run.companies_failed} failed.`,
-            kind
-          );
-          refreshAll();
-        }
-      } catch {
-        clearInterval(state.pollTimer);
-        state.pollTimer = null;
-        btn.disabled = false;
-        btn.textContent = "Run Pipeline";
-      }
-    }, 2500);
-  }
-
-  async function refreshAll() {
-    await Promise.all([loadHealth(), loadStats(), loadCompanies(), loadRuns()]);
-  }
-
-  // Event bindings
-  document.getElementById("toggle-analyze-btn").addEventListener("click", () => {
-    const isHidden = document.getElementById("analyze-panel").classList.contains("hidden");
-    setAnalyzeOpen(isHidden);
-  });
-  document.getElementById("cancel-analyze-btn").addEventListener("click", () => {
-    document.getElementById("analyze-form").reset();
-    setAnalyzeOpen(false);
-  });
-
-  document.querySelectorAll(".tab").forEach((tabBtn) => {
-    tabBtn.addEventListener("click", () => {
-      const name = tabBtn.dataset.tab;
-      state.activeTab = name;
-      document.querySelectorAll(".tab").forEach((t) => {
-        const active = t.dataset.tab === name;
-        t.classList.toggle("active", active);
-        t.setAttribute("aria-selected", active ? "true" : "false");
-      });
-      document.getElementById("tab-companies").classList.toggle("hidden", name !== "companies");
-      document.getElementById("tab-runs").classList.toggle("hidden", name !== "runs");
-      document.getElementById("tab-rubric").classList.toggle("hidden", name !== "rubric");
-      document.getElementById("companies-filters").classList.toggle("hidden", name !== "companies");
-      if (name === "runs") loadRuns();
-      if (name === "rubric") loadRubric();
+  function renderCompanies() {
+    const isTest = c => /\.(invalid|test|example)$/i.test(c.domain || "");
+    $("test-toggle").hidden = !state.companies.some(isTest);
+    const list = state.companies.filter(c => $("include-tests").checked || !isTest(c));
+    overview(list);
+    const q = $("search-input").value.trim().toLowerCase(), fit = $("fit-filter").value, track = $("track-filter").value;
+    const shown = list.filter(c => (!fit || c.latest_verdict?.fit_call === fit) && (!track || c.latest_verdict?.fit_track === track) &&
+      (!q || [c.name, c.domain].join(" ").toLowerCase().includes(q)));
+    const value = c => ({ date: date(c.last_enriched_at || c.updated_at)?.getTime() || 0, name: c.name, confidence: c.latest_verdict?.confidence ?? -1, fit: Object.keys(fits).indexOf(c.latest_verdict?.fit_call) })[state.sort];
+    shown.sort((a, b) => state.order * (state.sort === "name" ? value(a).localeCompare(value(b)) : value(a) - value(b)));
+    document.querySelectorAll("[data-sort]").forEach(b => {
+      const active = state.sort === b.dataset.sort;
+      b.parentNode.setAttribute("aria-sort", active ? (state.order > 0 ? "ascending" : "descending") : "none");
+      b.querySelector("svg")?.remove(); b.append(icon(active ? (state.order === 1 ? "asc" : "desc") : "sort"));
     });
-  });
-
-  document.getElementById("run-pipeline-btn").addEventListener("click", async () => {
-    try {
-      const res = await apiFetch("/api/runs/trigger", {
-        method: "POST",
-        headers: { "X-Trigger-Source": "dashboard" },
-        body: JSON.stringify({ force: false, retry_failed: true }),
-      });
-      showBanner("Pipeline run started. Updating results automatically…");
-      startPollingRun(res.run_id);
-    } catch (err) {
-      showBanner(err.message, "error");
+    const tbody = $("companies-tbody");
+    $("count").textContent = shown.length + " of " + list.length + (list.length === 1 ? " company" : " companies");
+    tbody.replaceChildren();
+    if (!shown.length) return empty(tbody, 7, list.length ? "No companies match these filters." : "Waiting for the first company assessment.");
+    for (const c of shown) {
+      const v = c.latest_verdict, checked = c.last_enriched_at || c.updated_at;
+      const inspect = button("icon inspect", () => openCompany(c.id), icon("right"));
+      inspect.ariaLabel = "Inspect " + c.name; inspect.title = "Inspect " + c.name;
+      const time = node("td", "time", relative(checked)); time.title = when(checked);
+      const row = node("tr", "company-row",
+        node("td", "company", identity(c)), node("td", "fit", badge(v?.fit_call || c.status)),
+        node("td", "track", tracks[v?.fit_track] || "—"), node("td", "score", confidence(v)),
+        node("td", "evidence", v ? node("span", "inline", icon("link"), v.evidence?.length || 0) : "—"), time, node("td", "go", inspect));
+      row.onclick = e => { if (!e.target.closest("button") && !window.getSelection()?.toString()) openCompany(c.id); };
+      tbody.append(row);
     }
-  });
-
-  document.getElementById("analyze-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const btn = document.getElementById("analyze-btn");
-    const name = document.getElementById("analyze-name").value.trim();
-    const website_url = document.getElementById("analyze-url").value.trim() || null;
-    const notes = document.getElementById("analyze-notes").value.trim() || null;
-    if (!name) return;
-
-    btn.disabled = true;
-    btn.textContent = "Analyzing…";
+  }
+  async function companies() {
+    try { state.companies = await api("companies"); renderCompanies(); }
+    catch { empty($("companies-tbody"), 7, "Could not load companies. Refresh to try again."); }
+  }
+  function renderRuns() {
+    const list = state.runs.filter((r, i) => !i || $("include-idle").checked || r.status !== "completed" || r.companies_processed || r.sheet_rows_updated);
+    const body = $("runs-tbody"); body.replaceChildren();
+    if (!list.length) return empty(body, 7, "No runs yet.");
+    for (const r of list) {
+      const origin = { manual_api: "API", on_demand_api: "On demand", github_actions: "GitHub Actions", scheduler: "Scheduled", dashboard: "Dashboard", excel_upload: "File upload" }[r.trigger_type] || label(r.trigger_type);
+      const status = node("td", "", badge(r.status));
+      if (r.error_summary) status.append(node("details", "", node("summary", "", "Details"), node("p", "", r.error_summary)));
+      body.append(node("tr", "", node("td", "", when(r.started_at)), node("td", "", origin), status,
+        ...[r.companies_processed, r.companies_failed, r.sheet_rows_updated].map(n => node("td", "", n)), node("td", "mono", r.id.slice(0, 8))));
+    }
+  }
+  async function runs() {
+    try { state.runs = await api("runs?limit=50"); renderRuns(); syncInfo(); }
+    catch { empty($("runs-tbody"), 7, "Could not load activity."); }
+  }
+  async function rubric() {
+    const out = $("rubric-content");
     try {
-      const res = await apiFetch("/api/companies/analyze", {
-        method: "POST",
-        body: JSON.stringify({ name, website_url, notes, force: true }),
-      });
-      if (res.status === "error") {
-        showBanner(`Could not analyze ${name}: ${res.error}`, "error");
-      } else {
-        showBanner(res.error || `Finished analyzing ${name}.`, res.error ? "error" : "success");
-        document.getElementById("analyze-form").reset();
-        setAnalyzeOpen(false);
-        await refreshAll();
-        if (res.company && res.company.id) {
-          renderDrawer(res.company);
-          state.activeCompanyId = res.company.id;
-          document.getElementById("drawer-backdrop").classList.remove("hidden");
-          document.getElementById("detail-drawer").classList.remove("hidden");
-        }
+      const r = await api("rubric"); out.replaceChildren(node("h2", "", r.title), node("p", "muted", r.context));
+      for (const v of r.verdicts) out.append(node("div", "rule", node("div", "", node("span", "badge " + v.key, v.label)), node("p", "", v.criteria)));
+      if (r.tracks.length) {
+        out.append(node("h2", "", "Fit tracks"));
+        for (const t of r.tracks) out.append(node("div", "rule", node("strong", "", t.label), node("p", "", t.description)));
       }
-    } catch (err) {
-      showBanner(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Analyze";
+      out.append(node("details", "", node("summary", "", "How confidence is calculated"),
+        ...r.confidence_caps.map(x => node("p", "", node("strong", "", x.cap + " · " + x.condition + "  "), x.note))));
+    } catch { out.textContent = "Could not load the fit rubric."; }
+  }
+  function renderDetail(c) {
+    const v = c.latest_verdict, body = $("drawer-body");
+    $("drawer-name").textContent = c.name;
+    $("drawer-meta").replaceChildren(link(c.website_url, c.domain || "Website"), node("span", "", when(c.last_enriched_at)));
+    body.replaceChildren(); body.scrollTop = 0;
+    if (!v) { body.append(node("p", "warning", c.last_error || "Waiting for analysis.")); return; }
+    const copy = button("icon", async () => {
+      try { await navigator.clipboard.writeText(v.follow_up_question); copy.textContent = "Copied"; }
+      catch { copy.textContent = "Select to copy"; }
+      setTimeout(() => copy.replaceChildren(icon("copy")), 2000);
+    }, icon("copy")); copy.ariaLabel = "Copy follow-up question";
+    body.append(node("div", "verdict", badge(v.fit_call), node("span", "", tracks[v.fit_track]), confidence(v)),
+      node("h3", "", "Why this fit"), node("p", "", v.reasoning),
+      node("div", "question", node("div", "between", node("h3", "", "Follow-up question"), copy), v.follow_up_question),
+      node("h3", "", "Evidence (" + v.evidence.length + ")"));
+    if (!v.evidence.length) body.append(node("p", "muted", "No citations could be verified."));
+    if (v.evidence.length) body.append(node("p", "muted", "Attribution is checked; review model interpretations against the sources."));
+    for (const ev of v.evidence) {
+      const source = sources[ev.source_type] || url(ev.source_url)?.hostname || ev.signal_ref;
+      body.append(node("article", "", link(ev.source_url, source), node("strong", "", ev.claim), node("blockquote", "", ev.quote_or_fact)));
     }
-  });
-
-  document.getElementById("drawer-close-btn").addEventListener("click", closeDrawer);
-  document.getElementById("drawer-backdrop").addEventListener("click", closeDrawer);
-  document.getElementById("drawer-rerun-btn").addEventListener("click", async () => {
-    if (!state.activeCompanyId) return;
-    const btn = document.getElementById("drawer-rerun-btn");
-    btn.disabled = true;
-    btn.textContent = "Running…";
+    const audit = node("details", "audit", node("summary", "", "Analysis details"),
+      node("p", "", "Run " + v.run_id.slice(0, 8) + " · " + label(c.source) + (c.sheet_row_number ? " · Row " + c.sheet_row_number : "")),
+      node("p", "", v.signals_ok + " of " + v.signals_total + " usable signals · Initial confidence " + v.raw_confidence + "%"),
+      node("p", "", v.llm_model + " · " + v.prompt_version));
+    for (const issue of v.grounding_issues || []) audit.append(node("p", "", issue));
+    for (const sig of c.signals || []) audit.append(node("details", "", node("summary", "", sources[sig.signal_key] || label(sig.signal_key), " · ", label(sig.status)), node("p", "", sig.summary), sig.source_url ? link(sig.source_url, "View source") : null));
+    body.append(audit);
+  }
+  const drawer = $("detail-drawer"), modal = $("analyze-modal");
+  async function openCompany(id, provided) {
+    state.active = id; $("drawer-name").textContent = "Loading…"; $("drawer-meta").replaceChildren(); $("drawer-body").replaceChildren();
+    drawer.showModal();
+    try { const detail = provided || await api("companies/" + id); if (id === state.active) renderDetail(detail); }
+    catch { $("drawer-body").textContent = "Unable to load this company."; }
+  }
+  drawer.onclose = () => { state.active = null; };
+  document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.closest("dialog").close());
+  for (const d of [drawer, modal]) d.onclick = e => {
+    const r = d.getBoundingClientRect();
+    if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close();
+  };
+  async function refresh() {
+    await Promise.all([health(), companies(), runs()]);
+  }
+  function poll(id) {
+    if (state.poll) return;
+    state.poll = id; controls();
+    async function check() {
+      try {
+        const r = await api("runs/" + id);
+        if (["queued", "running"].includes(r.status)) { setTimeout(check, 3000); return; }
+        notify("Run " + label(r.status) + " · " + r.companies_processed + " analyzed · " + r.sheet_rows_updated + " synced" + (r.companies_failed ? " · " + r.companies_failed + " failed" : ""), r.status !== "completed");
+        if (r.trigger_type === "excel_upload" && r.companies_skipped)
+          notify(r.companies_processed + " analyzed. " + r.companies_skipped + " pending. Upload the same file again to continue.", true);
+        state.poll = null; controls(); refresh();
+      } catch { state.poll = null; controls(); notify("Check Pipeline Runs for the latest status.", true); }
+    }
+    setTimeout(check, 2300);
+  }
+  $("run-pipeline-btn").onclick = async () => {
+    state.busy = true; controls();
     try {
-      const res = await apiFetch(`/api/companies/${state.activeCompanyId}/refresh`, { method: "POST" });
-      if (res.company) renderDrawer(res.company);
-      showBanner(res.error || "Company updated.", res.error ? "error" : "success");
-      refreshAll();
-    } catch (err) {
-      showBanner(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Re-run";
+      const r = await api("runs/trigger", { method: "POST", headers: { "X-Trigger-Source": "dashboard" }, body: JSON.stringify({ force: false, retry_failed: true }) });
+      notify("Checking the sheet for new or changed companies…"); poll(r.run_id);
     }
+    catch (e) { notify(e.message, true); }
+    finally { state.busy = false; controls(); }
+  };
+  function switchMode(upload) {
+    $("analyze-form").hidden = upload; $("upload-form").hidden = !upload;
+    $("single-mode").setAttribute("aria-pressed", String(!upload));
+    $("upload-mode").setAttribute("aria-pressed", String(upload));
+    $("modal-title").textContent = upload ? "Analyze a list" : "Analyze a company";
+  }
+  $("single-mode").onclick = () => switchMode(false);
+  $("upload-mode").onclick = () => switchMode(true);
+  $("open-analyze").onclick = () => {
+    $("form-message").hidden = $("upload-message").hidden = true;
+    switchMode(false); modal.showModal();
+  };
+  $("upload-form").onsubmit = async e => {
+    e.preventDefault();
+    const file = $("upload-file").files[0], message = $("upload-message"), btn = $("upload-btn");
+    if (!file || state.busy || state.locked || state.poll) return;
+    message.hidden = false;
+    if (file.size > 5242880) { message.textContent = "Select a file under 5 MB."; return; }
+    state.busy = true; controls(); btn.disabled = true; message.textContent = "Reading the company list…";
+    try {
+      const r = await api("companies/upload", { method: "POST", body: new FormData($("upload-form")) });
+      modal.close(); $("upload-form").reset();
+      notify((r.message || "List uploaded.") + (r.invalid ? " " + r.invalid + " invalid rows." : ""), !!r.invalid);
+      if (r.run_id) poll(r.run_id);
+    } catch (err) { if (modal.open) message.textContent = err.message; else notify(err.message, true); }
+    finally { state.busy = false; controls(); btn.disabled = false; refresh(); }
+  };
+  $("analyze-form").onsubmit = async e => {
+    e.preventDefault();
+    if (state.busy || state.locked || state.poll) return;
+    const name = $("analyze-name").value.trim(), message = $("form-message"), btn = $("analyze-btn");
+    message.hidden = false;
+    if (!name) { message.textContent = "Enter a company name."; return; }
+    state.busy = true; controls(); btn.disabled = true; btn.textContent = "Analyzing…";
+    message.textContent = "Collecting public evidence. This may take a minute.";
+    try {
+      const r = await api("companies/analyze", { method: "POST", body: JSON.stringify({ name, website_url: $("analyze-url").value.trim() || null, notes: $("analyze-notes").value.trim() || null, force: true }) });
+      if (!r.company || r.status === "error") throw Error(r.error || "Analysis failed.");
+      const show = modal.open; modal.close(); $("analyze-form").reset();
+      if (show) openCompany(r.company.id, r.company);
+      if (r.error || !show) notify(r.error || name + " analyzed.", !!r.error);
+    } catch (err) { if (modal.open) message.textContent = err.message; else notify(err.message, true); }
+    finally { state.busy = false; controls(); btn.disabled = false; btn.textContent = "Analyze company"; refresh(); }
+  };
+  $("drawer-rerun-btn").onclick = async () => {
+    const id = state.active; if (!id) return;
+    const b = $("drawer-rerun-btn"); state.busy = true; controls(); b.textContent = "Running…";
+    try {
+      const r = await api("companies/" + id + "/refresh", { method: "POST" });
+      if (r.company && state.active === id) renderDetail(r.company);
+      if (r.error) throw Error(r.error);
+      if (!drawer.open) notify("Analysis updated.");
+    } catch (e) {
+      if (state.active === id) $("drawer-body").prepend(node("p", "warning", e.message)); else notify(e.message, true);
+    } finally { state.busy = false; controls(); b.replaceChildren(icon("refresh"), "Re-run"); refresh(); }
+  };
+  const tabs = [...document.querySelectorAll("[data-tab]")];
+  for (const [idx, b] of tabs.entries()) {
+    b.onclick = () => {
+      state.tab = b.dataset.tab;
+      for (const t of tabs) {
+        t.setAttribute("aria-selected", t === b); t.tabIndex = t === b ? 0 : -1; t.classList.toggle("active", t === b);
+        $("tab-" + t.dataset.tab).hidden = t !== b;
+      }
+      $("page-title").textContent = { companies: "Company intelligence", runs: "Pipeline runs", rubric: "Fit rubric" }[state.tab];
+      if (state.tab === "runs") runs(); if (state.tab === "rubric") rubric();
+    };
+    b.onkeydown = e => {
+      if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+      const target = tabs[(idx + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]; target.click(); target.focus();
+    };
+  }
+  document.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => {
+    state.order = state.sort === b.dataset.sort ? -state.order : (b.dataset.sort === "name" || b.dataset.sort === "fit" ? 1 : -1);
+    state.sort = b.dataset.sort; renderCompanies();
   });
-
-  let searchDebounce = null;
-  document.getElementById("search-input").addEventListener("input", () => {
-    clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(loadCompanies, 250);
-  });
-  document.getElementById("fit-filter").addEventListener("change", loadCompanies);
-  document.getElementById("track-filter").addEventListener("change", loadCompanies);
-  document.getElementById("refresh-btn").addEventListener("click", () => {
-    state.sheetCheckAt = 0;
-    refreshAll();
-  });
-
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && state.activeCompanyId) closeDrawer();
-  });
-  setInterval(() => {
-    if (!document.hidden && !state.pollTimer) refreshAll();
-  }, 30000);
-  refreshAll();
+  $("refresh-btn").onclick = async () => {
+    state.checked = 0; const b = $("refresh-btn"); b.disabled = true; b.classList.add("spin"); await refresh(); b.disabled = false; b.classList.remove("spin");
+  };
+  $("include-idle").onchange = renderRuns;
+  for (const id of ["fit-filter", "track-filter", "include-tests", "search-input"]) $(id).oninput = renderCompanies;
+  setInterval(() => { if (!document.hidden && !state.busy && !state.poll && !document.querySelector("dialog[open]")) refresh(); }, 30000);
+  refresh();
 })();

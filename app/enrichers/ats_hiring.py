@@ -147,12 +147,14 @@ async def enrich_ats_hiring(
     http = client or httpx.AsyncClient(
         timeout=httpx.Timeout(10.0),
         headers={"User-Agent": settings.http_user_agent, "Accept": "application/json"},
-        follow_redirects=True,
+        follow_redirects=False,
     )
 
-    rate_limited = False
+    rate_limited: set[str] = set()
     try:
         for provider, slug in targets:
+            if provider in rate_limited:
+                continue
             url = _endpoint_for(provider, slug)
             try:
                 resp = await http.get(url)
@@ -161,7 +163,7 @@ async def enrich_ats_hiring(
                 continue
 
             if resp.status_code == 429:
-                rate_limited = True
+                rate_limited.add(provider)
                 continue
             if resp.status_code != 200:
                 continue

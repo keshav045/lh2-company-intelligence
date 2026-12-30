@@ -65,7 +65,7 @@ async def collect_company_signals(ctx: CompanyContext, settings: Settings) -> li
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(12.0),
         headers={"User-Agent": settings.http_user_agent},
-        follow_redirects=True,
+        follow_redirects=False,
     ) as client:
         secondary = await asyncio.gather(
             _run_with_timeout(

@@ -83,9 +83,18 @@ def _find_source(item: EvidenceItem, signal: SignalResult) -> tuple[bool, str | 
         return False, None
     # Never accept an arbitrary metadata field, organization slug, hidden
     # crawler keyword, or a URL supplied only by the model as evidence.
+    # A suffix of a larger quantity or word can reverse a claim. Bind text
+    # to token boundaries in the collected passage, before checking metrics.
+    left = r"(?<!\w)" if quote[0].isalnum() else ""
+    right = r"(?!\w)" if quote[-1].isalnum() else ""
+    if quote[0].isdigit():
+        left += r"(?<!\d[.,])"
+    if quote[-1].isdigit():
+        right += r"(?![.,]\d)"
+    pattern = re.compile(left + re.escape(quote) + right)
     matches = [
         url for value, url in evidence_passages(signal).values()
-        if quote in _normalize_fact(value)
+        if pattern.search(_normalize_fact(value))
     ]
     if not matches:
         return False, None
@@ -203,6 +212,10 @@ def verify_and_calibrate_verdict(
     coverage = _independent_count(verified_evidence, by_ref)
     if coverage < len(cited):
         issues.append("Repeated pages or identical passages count as a single source.")
+    substantive = _independent_count([e for e in verified_evidence if e.strength != "weak"], by_ref)
+    if substantive < coverage:
+        issues.append("Weak evidence cannot independently corroborate strong fit or raise the confidence cap.")
+        coverage = substantive
     reasoning = draft.reasoning
     question = draft.follow_up_question
     unsupported = unsupported_scale_claims(f"{reasoning}\n{question}", verified_evidence)
@@ -266,7 +279,7 @@ def verify_and_calibrate_verdict(
 
     # Browser signal check (missing/blocked live site weakens confidence)
     sig1 = by_ref.get("SIG-1")
-    if ok_count > 0 and (sig1 is None or sig1.status != "ok"):
+    if ok_count > 0 and (sig1 is None or not evidence_passages(sig1)):
         status_note = sig1.status if sig1 else "missing"
         adjusted = max(0, capped_confidence - 12)
         if adjusted < capped_confidence:

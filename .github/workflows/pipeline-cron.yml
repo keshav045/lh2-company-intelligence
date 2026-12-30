@@ -28,7 +28,7 @@ jobs:
     name: Wake App & Trigger Autonomous Run
     if: vars.APP_BASE_URL != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 24
+    timeout-minutes: 28
     env:
       APP_BASE_URL: ${{ vars.APP_BASE_URL }}
       TRIGGER_API_KEY: ${{ secrets.TRIGGER_API_KEY }}
@@ -41,8 +41,8 @@ jobs:
             echo "::error::APP_BASE_URL must be an HTTPS origin."
             exit 1
           fi
-          if [[ "$FORCE_RUN" == "true" && -z "$TRIGGER_API_KEY" ]]; then
-            echo "::error::Forced runs require a private trigger key."
+          if [[ -z "$TRIGGER_API_KEY" ]]; then
+            echo "::error::Set the repository trigger secret to match the deployed service."
             exit 1
           fi
 
@@ -58,7 +58,7 @@ jobs:
             if curl -fsS --max-time 15 "${BASE}/api/health" > /tmp/health.json; then
               HEALTH_OK=1
               echo "Service healthy on attempt ${attempt}."
-              python3 -c 'import json; h=json.load(open("/tmp/health.json")); assert (h["sheets"]["configured"] or h.get("demo_csv")) and h["llm"]["ready"], "Configure the data source and LLM"'
+              python3 -c 'import json; h=json.load(open("/tmp/health.json")); assert h["sheets"]["configured"] and not h.get("demo_csv") and h["llm"]["ready"] and h["playwright"]["browser_mode"] != "disabled", "Configure Google Sheets, the browser and the LLM"'
               echo ""
               break
             fi
@@ -72,44 +72,34 @@ jobs:
           fi
 
           echo "Triggering pipeline run..."
-          AUTH=()
-          if [[ -n "$TRIGGER_API_KEY" ]]; then
-            AUTH=(-H "X-Trigger-Key: $TRIGGER_API_KEY")
-          fi
-          HTTP_CODE=$(curl -sS --max-time 30 -o /tmp/trigger.json -w "%{http_code}" \
-            -X POST "${BASE}/api/runs/trigger" \
-            -H "Content-Type: application/json" \
-            "${AUTH[@]}" \
-            -H "X-Trigger-Source: github_actions" \
-            -d "{\"force\": ${FORCE_RUN}, \"retry_failed\": true}")
-
-          echo "Trigger HTTP ${HTTP_CODE}:"
-          echo "Received trigger response"
-          echo ""
-
-          if [ "$HTTP_CODE" -eq 429 ]; then
-            echo "::notice::Another recent trigger is in the public cooldown period."
-            exit 0
-          fi
-          if [ "$HTTP_CODE" -eq 409 ]; then
-            echo "A pipeline run is already in progress (likely internal scheduler). Exiting cleanly."
-            echo "### LH2 Pipeline Cron" >> "$GITHUB_STEP_SUMMARY"
-            echo "Skipped: another run was already active." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
+          # A busy single-company or upload run does not prove a Sheet poll.
+          # Retry explicit rejections only. Never replay an ambiguous POST.
+          for attempt in $(seq 1 13); do
+            HTTP_CODE=$(curl -sS --max-time 30 -o /tmp/trigger.json -w "%{http_code}" \
+              -X POST "$BASE/api/runs/trigger" \
+              -H "Content-Type: application/json" \
+              -H "X-Trigger-Key: $TRIGGER_API_KEY" \
+              -H "X-Trigger-Source: github_actions" \
+              -d "{\"force\": $FORCE_RUN, \"retry_failed\": true}")
+            if [[ "$HTTP_CODE" != 409 && "$HTTP_CODE" != 429 ]]; then
+              break
+            fi
+            echo "Trigger temporarily unavailable (HTTP $HTTP_CODE), attempt $attempt."
+            sleep 15
+          done
 
           if [ "$HTTP_CODE" -ne 202 ]; then
             echo "::error::Unexpected status code ${HTTP_CODE} from /api/runs/trigger"
             exit 1
           fi
 
-          RUN_ID=$(python3 -c 'import json; print(json.load(open("/tmp/trigger.json"))["run_id"])')
+          RUN_ID=$(python3 -c 'import json,uuid; d=json.load(open("/tmp/trigger.json")); assert d["trigger_type"]=="github_actions", "Trigger authentication failed"; print(uuid.UUID(d["run_id"]))')
           echo "Tracking run_id=${RUN_ID}"
 
           FINAL_STATUS="unknown"
           for poll in $(seq 1 228); do
             sleep 5
-            curl -fsS --max-time 15 "${BASE}/api/runs/${RUN_ID}" > /tmp/run_status.json
+            curl -fsS --retry 2 --retry-delay 2 --max-time 15 "$BASE/api/runs/$RUN_ID" > /tmp/run_status.json
             FINAL_STATUS=$(python3 -c 'import json; print(json.load(open("/tmp/run_status.json"))["status"])')
             echo "Poll ${poll}: status=${FINAL_STATUS}"
             if [[ "$FINAL_STATUS" == "completed" || "$FINAL_STATUS" == "partial_failure" || "$FINAL_STATUS" == "failed" ]]; then
@@ -121,7 +111,7 @@ jobs:
           import json
           d = json.load(open("/tmp/run_status.json"))
           print("### LH2 Autonomous Pipeline Run")
-          print("Source: " + ("local CSV demo" if d["metadata_json"].get("demo_csv") else "Google Sheets"))
+          print("Source: Google Sheets")
           print("")
           print("| Field | Value |")
           print("|---|---|")

@@ -1,179 +1,89 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LH2 AI Labs — Company Fit Review</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Company intelligence · LH2 AI Labs</title>
+  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <script defer src="/static/app.js?v=4"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand">
-        <span class="brand-mark">LH2</span>
-        <span class="brand-pill">AI LABS</span>
-        <span class="brand-divider"></span>
-        <span class="brand-title">Company Fit Review</span>
-      </div>
-      <div class="topbar-actions">
-        <span id="health-badge" class="status-pill status-neutral">Checking…</span>
-        <a id="sheet-link" class="btn btn-ghost-dark hidden" href="#" target="_blank" rel="noopener noreferrer">Google Sheet ↗</a>
-        <button id="run-pipeline-btn" class="btn btn-primary" type="button">Run Pipeline</button>
-      </div>
+<header>
+  <div class="wrap top">
+    <a class="brand" href="/" aria-label="LH2 AI Labs home">LH2<span>AI LABS</span></a>
+    <nav role="tablist" aria-label="Workspace">
+      <button class="active" role="tab" id="nav-companies" data-icon="building" data-tab="companies" aria-selected="true" aria-controls="tab-companies">Companies</button>
+      <button role="tab" id="nav-runs" data-icon="activity" data-tab="runs" aria-selected="false" aria-controls="tab-runs">Pipeline Runs</button>
+      <button role="tab" id="nav-rubric" data-icon="book" data-tab="rubric" aria-selected="false" aria-controls="tab-rubric">Fit Rubric</button>
+    </nav>
+    <div class="integrations">
+      <span id="health-badge" role="status">Connecting…</span>
+      <a id="sheet-link" class="btn" target="_blank" rel="noopener noreferrer" hidden data-icon="sheet"><span>Google Sheet</span><i data-icon="external"></i></a>
     </div>
-  </header>
-
-  <main class="container">
-    <section class="page-head">
-      <div>
-        <h1>Companies</h1>
-        <p class="subtitle" id="source-help">Add companies to your sheet or click <strong>+ Analyze company</strong> to review fit, sources, and follow-up questions.</p>
-      </div>
-      <button id="toggle-analyze-btn" class="btn btn-dark" type="button" aria-expanded="false" aria-controls="analyze-panel">+ Analyze company</button>
-    </section>
-
-    <div id="banner" class="banner hidden" role="status" aria-live="polite"></div>
-
-    <section id="analyze-panel" class="analyze-panel hidden" aria-label="Analyze a single company">
-      <form id="analyze-form" class="analyze-form">
-        <input id="analyze-name" type="text" aria-label="Company name" placeholder="Company name *" required maxlength="200" />
-        <input id="analyze-url" type="text" aria-label="Company website" placeholder="Website URL (e.g. plausible.io)" maxlength="500" />
-        <input id="analyze-notes" type="text" aria-label="Optional notes" placeholder="Optional note" maxlength="400" />
-        <div class="analyze-actions">
-          <button id="analyze-btn" class="btn btn-primary" type="submit">Analyze</button>
-          <button id="cancel-analyze-btn" class="btn btn-ghost" type="button">Cancel</button>
-        </div>
-      </form>
-    </section>
-
-    <section class="kpi-grid" aria-label="Summary metrics">
-      <div class="kpi-card">
-        <div class="kpi-label">Total companies</div>
-        <div class="kpi-value" id="kpi-total">0</div>
-        <div class="kpi-sub" id="kpi-pending"></div>
-      </div>
-      <div class="kpi-card kpi-strong">
-        <div class="kpi-label">Strong fit</div>
-        <div class="kpi-value" id="kpi-strong">0</div>
-      </div>
-      <div class="kpi-card kpi-moderate" id="kpi-moderate-card">
-        <div class="kpi-label">Moderate fit</div>
-        <div class="kpi-value" id="kpi-moderate">0</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label" id="kpi-other-label">Weak / Unclear</div>
-        <div class="kpi-value" id="kpi-weak">0</div>
-        <div class="kpi-sub" id="kpi-errors"></div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Avg. confidence</div>
-        <div class="kpi-value" id="kpi-conf">—</div>
-      </div>
-    </section>
-
-    <div class="tabs-bar">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="companies" role="tab" aria-selected="true" type="button">Companies</button>
-        <button class="tab" data-tab="runs" role="tab" aria-selected="false" type="button">Pipeline Runs</button>
-        <button class="tab" data-tab="rubric" role="tab" aria-selected="false" type="button">Fit Rubric</button>
-      </div>
-      <div id="companies-filters" class="filters">
-        <input id="search-input" type="search" aria-label="Search companies" placeholder="Search companies…" />
-        <select id="fit-filter" aria-label="Filter by fit verdict">
-          <option value="">All verdicts</option>
-          <option value="STRONG_FIT">Strong fit</option>
-          <option value="MODERATE_FIT">Moderate fit</option>
-          <option value="WEAK_FIT">Weak fit</option>
-          <option value="INSUFFICIENT_DATA">Insufficient data</option>
-        </select>
-        <select id="track-filter" class="hidden" aria-label="Filter by track">
-          <option value="">All tracks</option>
-          <option value="DEMAND_BUYER">Demand (AI Builder)</option>
-          <option value="DATA_PARTNER">Supply (Data Partner)</option>
-          <option value="BOTH">Both</option>
-          <option value="NONE">Neither</option>
-        </select>
-        <button id="refresh-btn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-      </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="heading">
+    <div><h1 id="page-title">Company intelligence</h1><div id="sync-info" class="muted"></div></div>
+    <div class="actions" id="editor-actions" hidden>
+      <button class="btn" id="run-pipeline-btn" data-icon="play" disabled><span>Run pipeline</span></button>
+      <button class="btn primary" id="open-analyze" data-icon="plus">Analyze company</button>
     </div>
-
-    <section id="tab-companies" class="panel">
-      <div class="table-wrap">
-        <table class="companies-table">
-          <thead>
-            <tr>
-              <th>Company</th>
-              <th>Verdict</th>
-              <th>Confidence</th>
-              <th>Follow-up question</th>
-              <th>Updated</th>
-              <th class="col-action"></th>
-            </tr>
-          </thead>
-          <tbody id="companies-tbody">
-            <tr><td colspan="6" class="empty-cell">Loading companies…</td></tr>
-          </tbody>
-        </table>
+  </div>
+  <div id="banner" role="status" hidden></div>
+  <section id="tab-companies" role="tabpanel" aria-labelledby="nav-companies">
+    <section class="summary panel" aria-label="Company overview">
+      <div class="metric"><div><i data-icon="building"></i>Companies</div><strong id="kpi-total">—</strong></div>
+      <div class="metric"><div><i data-icon="gauge"></i>Avg. confidence</div><strong id="kpi-conf">—</strong></div>
+      <div class="breakdown">
+        <div class="distrib-title">Fit distribution <span id="assessed"></span></div>
+        <div id="bar" aria-hidden="true"></div><div id="legend"></div>
       </div>
     </section>
-
-    <section id="tab-runs" class="panel hidden">
-      <div class="table-wrap">
-        <table class="runs-table">
-          <thead>
-            <tr>
-              <th>Started</th>
-              <th>Source</th>
-              <th>Status</th>
-              <th>Processed</th>
-              <th>Sheet sync</th>
-              <th>Summary</th>
-            </tr>
-          </thead>
-          <tbody id="runs-tbody">
-            <tr><td colspan="6" class="empty-cell">Loading runs…</td></tr>
-          </tbody>
-        </table>
+    <section class="panel list">
+      <div class="toolbar">
+        <label class="search"><i data-icon="search"></i><input type="search" id="search-input" aria-label="Search companies" placeholder="Search companies or domains"></label>
+        <label class="select"><i data-icon="filter"></i><select id="fit-filter" aria-label="Filter by fit"><option value="">All fits</option><option value="STRONG_FIT">Strong fit</option><option value="MODERATE_FIT">Moderate fit</option><option value="WEAK_FIT">Weak fit</option><option value="INSUFFICIENT_DATA">Insufficient data</option></select><i data-icon="down"></i></label>
+        <label class="select"><i data-icon="layers"></i><select id="track-filter" aria-label="Filter by track"><option value="">All tracks</option><option value="DEMAND_BUYER">AI buyer</option><option value="DATA_PARTNER">Data partner</option><option value="BOTH">Both</option><option value="NONE">Neither</option></select><i data-icon="down"></i></label>
+        <div class="end"><button class="icon btn" id="refresh-btn" aria-label="Refresh" title="Refresh" data-icon="refresh"></button></div>
       </div>
+      <table id="companies-table">
+        <thead><tr><th><button data-sort="name">Company</button></th><th><button data-sort="fit">Fit</button></th><th class="track">Track</th><th><button data-sort="confidence">Confidence</button></th><th class="evidence">Citations</th><th class="time"><button data-sort="date">Last checked</button></th><th class="go"></th></tr></thead>
+        <tbody id="companies-tbody"><tr><td class="empty" colspan="7">Loading companies…</td></tr></tbody>
+      </table>
+      <div class="list-foot"><span id="count"></span><label id="test-toggle" hidden><input id="include-tests" type="checkbox"> Show test rows</label></div>
     </section>
-
-    <section id="tab-rubric" class="panel rubric-panel hidden">
-      <div id="rubric-content">Loading fit rubric…</div>
-    </section>
-
-    <footer class="page-footer">
-      <span class="footer-note">Evaluations use public sources only.</span>
-      <details class="system-details">
-        <summary>System details</summary>
-        <div class="system-grid">
-          <div><span>Database</span><strong id="meta-db">—</strong></div>
-          <div><span>Browser</span><strong id="meta-browser">—</strong></div>
-          <div><span>Model</span><strong id="meta-llm">—</strong></div>
-          <div><span>Schedule</span><strong id="meta-scheduler">—</strong></div>
-          <div><span>API</span><a href="/docs" target="_blank" rel="noopener noreferrer">OpenAPI Docs ↗</a></div>
-        </div>
-      </details>
-    </footer>
-  </main>
-
-  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
-  <aside id="detail-drawer" class="drawer hidden" aria-label="Company details">
-    <div class="drawer-header">
-      <div>
-        <h2 id="drawer-name">Company</h2>
-        <div id="drawer-meta" class="drawer-meta"></div>
-      </div>
-      <div class="drawer-actions">
-        <button id="drawer-rerun-btn" class="btn btn-ghost btn-sm" type="button">Re-run</button>
-        <button id="drawer-close-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Close drawer">✕</button>
-      </div>
-    </div>
-    <div id="drawer-body" class="drawer-body"></div>
-  </aside>
-
-  <script src="/static/app.js"></script>
+  </section>
+  <section id="tab-runs" role="tabpanel" aria-labelledby="nav-runs" hidden>
+    <div class="panel list">
+    <div class="toolbar"><h2>Recent activity</h2><label class="end"><input type="checkbox" id="include-idle"> Show unchanged runs</label></div>
+    <div class="scroll"><table id="runs-table"><thead><tr><th>Started</th><th>Trigger</th><th>Status</th><th>Analyzed</th><th>Failed</th><th>Rows synced</th><th>Run ID</th></tr></thead><tbody id="runs-tbody"></tbody></table></div></div>
+  </section>
+  <section id="tab-rubric" role="tabpanel" aria-labelledby="nav-rubric" hidden><div class="panel" id="rubric-content"></div></section>
+</main>
+<dialog id="analyze-modal" aria-labelledby="modal-title">
+  <div class="dialog-head"><h2 id="modal-title">Analyze a company</h2><button class="icon" aria-label="Close form" data-icon="x" data-close></button></div>
+  <div class="mode"><button type="button" aria-pressed="true" id="single-mode">One company</button><button type="button" aria-pressed="false" id="upload-mode">Upload list</button></div>
+  <form id="analyze-form">
+    <p class="muted">Use public information. Results and notes may be visible to dashboard visitors.</p>
+    <label>Company name<input id="analyze-name" placeholder="Company name" required maxlength="200" autofocus></label>
+    <label>Website<input id="analyze-url" placeholder="example.com" maxlength="500" inputmode="url"></label>
+    <details><summary>Optional notes</summary><textarea id="analyze-notes" rows="3" placeholder="Add context" aria-label="Optional notes" maxlength="400"></textarea></details>
+    <p id="form-message" role="status" hidden></p>
+    <div class="actions"><button class="btn" type="button" data-close>Cancel</button><button class="primary btn" id="analyze-btn">Analyze company</button></div>
+  </form>
+  <form id="upload-form" hidden>
+    <label>Excel or CSV file<input type="file" id="upload-file" name="file" accept=".xlsx,.csv" required></label>
+    <p class="muted">Include Company Name and Website columns. Notes are optional. Files can contain up to 500 companies and 5 MB. For larger lists, upload the same file again to process the next batch.</p>
+    <p id="upload-message" role="status" hidden></p>
+    <div class="actions"><button class="btn" type="button" data-close>Cancel</button><button class="primary btn" id="upload-btn">Upload and analyze</button></div>
+  </form>
+</dialog>
+<dialog id="detail-drawer" aria-labelledby="drawer-name">
+  <div class="dialog-head"><div><h2 id="drawer-name">Company</h2><div id="drawer-meta"></div></div>
+  <div class="actions"><button class="btn" id="drawer-rerun-btn" data-icon="refresh">Re-run</button><button class="icon" data-close aria-label="Close drawer" data-icon="x"></button></div></div>
+  <div id="drawer-body"></div>
+</dialog>
 </body>
 </html>

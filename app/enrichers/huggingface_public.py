@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
 
 import httpx
 
@@ -44,6 +43,11 @@ async def enrich_huggingface_public(
                     "https://huggingface.co/api/models",
                     params={"author": slug, "sort": "downloads", "direction": -1, "limit": 10},
                 )
+                if models_resp.status_code == 429:
+                    rate_limited = True
+                    break
+                if models_resp.status_code != 200:
+                    continue
                 datasets_resp = await http.get(
                     "https://huggingface.co/api/datasets",
                     params={"author": slug, "sort": "downloads", "direction": -1, "limit": 10},
@@ -52,20 +56,14 @@ async def enrich_huggingface_public(
                 logger.debug("Hugging Face lookup failed for %s: %s", slug, exc)
                 continue
 
-            if models_resp.status_code == 429 or datasets_resp.status_code == 429:
+            if datasets_resp.status_code == 429:
                 rate_limited = True
+                break
+            if datasets_resp.status_code != 200:
                 continue
-
-            models: list[dict[str, Any]] = (
-                models_resp.json()
-                if models_resp.status_code == 200 and isinstance(models_resp.json(), list)
-                else []
-            )
-            datasets: list[dict[str, Any]] = (
-                datasets_resp.json()
-                if datasets_resp.status_code == 200 and isinstance(datasets_resp.json(), list)
-                else []
-            )
+            models, datasets = models_resp.json(), datasets_resp.json()
+            if not isinstance(models, list) or not isinstance(datasets, list):
+                raise ValueError("Unexpected Hub response")
 
             models = [item for item in models if str(item.get("id") or item.get("modelId") or "").split("/")[0].casefold() == slug.casefold()]
             datasets = [item for item in datasets if str(item.get("id") or "").split("/")[0].casefold() == slug.casefold()]

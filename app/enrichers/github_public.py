@@ -119,7 +119,20 @@ async def enrich_github_public(
             params={"sort": "pushed", "per_page": 15, "type": "public"},
             headers=_headers(settings),
         )
-        repos_list = repos_resp.json() if repos_resp.status_code == 200 and isinstance(repos_resp.json(), list) else []
+        if repos_resp.status_code != 200:
+            limited = repos_resp.status_code == 429 or (
+                repos_resp.status_code == 403 and repos_resp.headers.get("X-RateLimit-Remaining") == "0"
+            )
+            return SignalResult(
+                "SIG-3", "github_public", "http_github_rest_api",
+                "rate_limited" if limited else "error", org_url,
+                "GitHub repository activity could not be verified.",
+                error_message=f"HTTP {repos_resp.status_code} on repository lookup",
+                elapsed_ms=int((time.monotonic() - start) * 1000),
+            )
+        repos_list = repos_resp.json()
+        if not isinstance(repos_list, list):
+            raise ValueError("Unexpected repository response")
 
         top_repos = sorted(repos_list, key=lambda r: int(r.get("stargazers_count") or 0), reverse=True)[:5]
         ml_repos = [r for r in repos_list if _is_ml_repo(r)]
