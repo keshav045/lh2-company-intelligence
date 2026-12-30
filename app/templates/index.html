@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Company intelligence · LH2 AI Labs</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4">
-  <script defer src="/static/app.js?v=4"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=5">
+  <script defer src="/static/app.js?v=5"></script>
 </head>
 <body>
 <header>
@@ -28,11 +28,18 @@
     <div><h1 id="page-title">Company intelligence</h1><div id="sync-info" class="muted"></div></div>
     <div class="actions" id="editor-actions" hidden>
       <button class="btn" id="run-pipeline-btn" data-icon="play" disabled><span>Run pipeline</span></button>
-      <button class="btn primary" id="open-analyze" data-icon="plus">Analyze company</button>
+      <button class="btn" id="open-analyze" data-icon="plus">Analyze or upload</button>
     </div>
   </div>
   <div id="banner" role="status" hidden></div>
   <section id="tab-companies" role="tabpanel" aria-labelledby="nav-companies">
+    <form id="company-form" class="panel" aria-label="Check company fit" aria-describedby="submission-hint" hidden>
+      <label>Company name<input id="company-name" name="name" placeholder="e.g. Anthropic" required maxlength="200" autocomplete="off"></label>
+      <label>Website<input id="company-website" name="website_url" placeholder="e.g. anthropic.com" required maxlength="500" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+      <button type="submit" class="btn primary" id="submit-company" data-icon="play" disabled><span>Run analysis</span></button>
+      <div id="submission-hint" class="muted"></div>
+      <div id="submission-status" role="status" hidden></div>
+    </form>
     <section class="summary panel" aria-label="Company overview">
       <div class="metric"><div><i data-icon="building"></i>Companies</div><strong id="kpi-total">—</strong></div>
       <div class="metric"><div><i data-icon="gauge"></i>Avg. confidence</div><strong id="kpi-conf">—</strong></div>
@@ -46,7 +53,8 @@
         <label class="search"><i data-icon="search"></i><input type="search" id="search-input" aria-label="Search companies" placeholder="Search companies or domains"></label>
         <label class="select"><i data-icon="filter"></i><select id="fit-filter" aria-label="Filter by fit"><option value="">All fits</option><option value="STRONG_FIT">Strong fit</option><option value="MODERATE_FIT">Moderate fit</option><option value="WEAK_FIT">Weak fit</option><option value="INSUFFICIENT_DATA">Insufficient data</option></select><i data-icon="down"></i></label>
         <label class="select"><i data-icon="layers"></i><select id="track-filter" aria-label="Filter by track"><option value="">All tracks</option><option value="DEMAND_BUYER">AI buyer</option><option value="DATA_PARTNER">Data partner</option><option value="BOTH">Both</option><option value="NONE">Neither</option></select><i data-icon="down"></i></label>
-        <div class="end"><button class="icon btn" id="refresh-btn" aria-label="Refresh" title="Refresh" data-icon="refresh"></button></div>
+        <a class="end btn" id="export-results" data-icon="download" href="/api/export.xlsx" title="Download matching companies and evidence" hidden>Export Excel</a>
+        <button class="icon btn" id="refresh-btn" aria-label="Refresh" title="Refresh" data-icon="refresh"></button>
       </div>
       <table id="companies-table">
         <thead><tr><th><button data-sort="name">Company</button></th><th><button data-sort="fit">Fit</button></th><th class="track">Track</th><th><button data-sort="confidence">Confidence</button></th><th class="evidence">Citations</th><th class="time"><button data-sort="date">Last checked</button></th><th class="go"></th></tr></thead>

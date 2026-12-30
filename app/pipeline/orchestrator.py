@@ -236,6 +236,7 @@ async def run_pipeline(
     trigger_type: str = "manual_api",
     force: bool = False,
     retry_failed: bool = True,
+    submission: tuple[str, str] | None = None,
     sheets_client: GoogleSheetsClient | None = None,
     run_id: str | None = None,
     reserved_owner: str | None = None,
@@ -260,7 +261,10 @@ async def run_pipeline(
         # Step 1: Source from Google Sheets (if configured)
         if sheets.is_configured:
             try:
-                sheet_rows = await lease.sheet_io(sheets.read_company_rows)
+                if submission is not None:
+                    sheet_rows = [await lease.sheet_io(sheets.ensure_company_row, *submission)]
+                else:
+                    sheet_rows = await lease.sheet_io(sheets.read_company_rows)
                 seen = len(sheet_rows)
                 first_row_for_key: dict[str, int] = {}
 

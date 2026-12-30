@@ -34,6 +34,11 @@ class DemoWorksheet:
     def update(self, range_name: str, values: list[list[str]]) -> None:
         self.batch_update([{"range": range_name, "values": values}])
 
+    def append_row(self, values: list[str], **kwargs: str) -> None:
+        grid = self.get_all_values()
+        grid.append(values)
+        self._save(grid)
+
     def batch_update(self, data: list[dict[str, Any]], value_input_option: str = "RAW") -> None:
         grid = self.get_all_values()
         for item in data:
@@ -50,6 +55,9 @@ class DemoWorksheet:
                 if text.lstrip().startswith(("=", "-", "+", "@")):
                     text = "'" + text
                 cells[col - 1 + offset] = text
+        self._save(grid)
+
+    def _save(self, grid: list[list[str]]) -> None:
         with NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="", dir=self.path.parent, delete=False) as tmp:
             csv.writer(tmp).writerows(grid)
         os.replace(tmp.name, self.path)

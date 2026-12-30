@@ -2,9 +2,11 @@
   "use strict";
   const $ = id => document.getElementById(id);
   const fits = { STRONG_FIT: "Strong fit", MODERATE_FIT: "Moderate fit", WEAK_FIT: "Weak fit", INSUFFICIENT_DATA: "Insufficient data" };
+  const explanations = { STRONG_FIT: "Why this company fits", MODERATE_FIT: "Why this company may fit", WEAK_FIT: "Why this company is not a fit", INSUFFICIENT_DATA: "Why the evidence is inconclusive" };
   const tracks = { DEMAND_BUYER: "AI buyer", DATA_PARTNER: "Data partner", BOTH: "Both", NONE: "—" };
   const sources = { playwright_site: "Company website", github_public: "GitHub", hn_news: "Hacker News", huggingface_public: "Hugging Face", ats_hiring: "Job board", encyclopedia: "Company profile" };
   const paths = {
+    download: "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
     building: "M4 21V4a1 1 0 011-1h10v18M15 9h5v12M2 21h20M8 7h3M8 11h3M8 15h3M10 21v-2",
     activity: "M2 12h5l3-9 4 18 3-9h5",
     book: "M12 6C9 4 5 3 2 4v15c3-1 7 0 10 2 3-2 7-3 10-2V4c-3-1-7 0-10 2v15",
@@ -63,7 +65,7 @@
     const data = await r.json().catch(() => null);
     if (!r.ok || !data) {
       const info = data?.detail;
-      throw Error(r.status >= 500 ? "Service unavailable. Try again shortly." : Array.isArray(info) ? info.map(d => d.msg).join(" ") : info || "Request failed. Please retry.");
+      throw Error(r.status >= 500 ? "Service unavailable. Try again shortly." : Array.isArray(info) ? info.map(d => d.msg.replace(/^Value error, /, "")).join(" ") : info || "Request failed. Please retry.");
     }
     return data;
   }
@@ -73,8 +75,18 @@
     const close = button("icon", () => b.hidden = true, icon("x")); close.ariaLabel = "Dismiss";
     b.replaceChildren(node("span", "", text), close);
   }
+  function submissionStatus(text, cls = "") {
+    const el = $("submission-status");
+    el.className = cls; el.hidden = !text; el.textContent = text;
+  }
   function controls() {
     const busy = state.busy || !!state.poll;
+    $("submit-company").disabled = busy || !state.connected || !state.ready;
+    $("company-name").readOnly = $("company-website").readOnly = !!state.submitting;
+    $("submit-company").querySelector("span").textContent = state.submitting ? "Analyzing…" : busy ? "Run in progress" : "Run analysis";
+    const destination = state.demo ? "the demo CSV" : "Google Sheets";
+    $("submission-hint").textContent = !state.ready || !state.connected ? "Analysis requires a connected worksheet and model. Check the connection above." :
+      "Company details and results are public and saved to " + destination + ". Existing websites reuse their latest assessment.";
     $("run-pipeline-btn").disabled = busy || state.locked || !state.connected || !state.ready;
     $("open-analyze").disabled = $("drawer-rerun-btn").disabled = busy || state.locked || !state.ready;
     $("run-pipeline-btn").querySelector("span").textContent = state.poll ? "Running…" : "Run pipeline";
@@ -93,12 +105,14 @@
       const h = await api("health");
       state.interval = h.scheduler?.running ? h.scheduler.interval_minutes : null;
       state.ready = !!(h.database?.ok && h.llm?.ready); state.locked = h.require_trigger_key;
+      state.demo = h.demo_csv;
+      $("company-form").hidden = !h.dashboard_submissions_enabled || !(h.sheets?.configured || h.demo_csv);
       $("editor-actions").hidden = $("drawer-rerun-btn").hidden = !!state.locked;
       const a = $("sheet-link"), u = url(h.sheets?.sheet_url);
       a.hidden = !(h.demo_csv || u);
       a.href = h.demo_csv ? "/api/demo/worksheet" : u?.href || "#";
       a.querySelector("span").textContent = h.demo_csv ? "Demo rows" : "Google Sheet";
-      if (h.active_run_id && !state.poll) poll(h.active_run_id);
+      if (h.active_run_id && !state.poll && !state.busy) poll(h.active_run_id);
       syncInfo();
       if (h.sheets?.configured && !h.demo_csv && Date.now() - state.checked > 120000) {
         state.checked = Date.now();
@@ -150,6 +164,13 @@
     const q = $("search-input").value.trim().toLowerCase(), fit = $("fit-filter").value, track = $("track-filter").value;
     const shown = list.filter(c => (!fit || c.latest_verdict?.fit_call === fit) && (!track || c.latest_verdict?.fit_track === track) &&
       (!q || [c.name, c.domain].join(" ").toLowerCase().includes(q)));
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (fit) params.set("fit_call", fit);
+    if (track) params.set("fit_track", track);
+    if ($("include-tests").checked) params.set("include_tests", "true");
+    $("export-results").href = "/api/export.xlsx" + (params.size ? "?" + params : "");
+    $("export-results").hidden = !shown.length;
     const value = c => ({ date: date(c.last_enriched_at || c.updated_at)?.getTime() || 0, name: c.name, confidence: c.latest_verdict?.confidence ?? -1, fit: Object.keys(fits).indexOf(c.latest_verdict?.fit_call) })[state.sort];
     shown.sort((a, b) => state.order * (state.sort === "name" ? value(a).localeCompare(value(b)) : value(a) - value(b)));
     document.querySelectorAll("[data-sort]").forEach(b => {
@@ -175,7 +196,7 @@
     }
   }
   async function companies() {
-    try { state.companies = await api("companies"); renderCompanies(); }
+    try { state.companies = await api("companies"); renderCompanies(); return state.companies; }
     catch { empty($("companies-tbody"), 7, "Could not load companies. Refresh to try again."); }
   }
   function renderRuns() {
@@ -183,7 +204,7 @@
     const body = $("runs-tbody"); body.replaceChildren();
     if (!list.length) return empty(body, 7, "No runs yet.");
     for (const r of list) {
-      const origin = { manual_api: "API", on_demand_api: "On demand", github_actions: "GitHub Actions", scheduler: "Scheduled", dashboard: "Dashboard", excel_upload: "File upload" }[r.trigger_type] || label(r.trigger_type);
+      const origin = { manual_api: "API", on_demand_api: "On demand", github_actions: "GitHub Actions", scheduler: "Scheduled", dashboard: "Dashboard", company_form: "Company form", excel_upload: "File upload" }[r.trigger_type] || label(r.trigger_type);
       const status = node("td", "", badge(r.status));
       if (r.error_summary) status.append(node("details", "", node("summary", "", "Details"), node("p", "", r.error_summary)));
       body.append(node("tr", "", node("td", "", when(r.started_at)), node("td", "", origin), status,
@@ -218,8 +239,13 @@
       catch { copy.textContent = "Select to copy"; }
       setTimeout(() => copy.replaceChildren(icon("copy")), 2000);
     }, icon("copy")); copy.ariaLabel = "Copy follow-up question";
+    const download = node("a", "btn", icon("download"), "Download Excel");
+    download.href = "/api/export.xlsx?company_id=" + encodeURIComponent(c.id);
+    const sync = v.synced_to_sheet_at ? (c.source === "demo_csv" ? "Saved to demo CSV" : "Saved to Google Sheets")
+      : ["sheet", "demo_csv"].includes(c.source) ? "Sheet sync pending" : "";
     body.append(node("div", "verdict", badge(v.fit_call), node("span", "", tracks[v.fit_track]), confidence(v)),
-      node("h3", "", "Why this fit"), node("p", "", v.reasoning),
+      node("div", "between result-export", sync, download),
+      node("h3", "", explanations[v.fit_call] || "Reasoning"), node("p", "", v.reasoning),
       node("div", "question", node("div", "between", node("h3", "", "Follow-up question"), copy), v.follow_up_question),
       node("h3", "", "Evidence (" + v.evidence.length + ")"));
     if (!v.evidence.length) body.append(node("p", "muted", "No citations could be verified."));
@@ -252,21 +278,69 @@
   async function refresh() {
     await Promise.all([health(), companies(), runs()]);
   }
-  function poll(id) {
+  async function showSubmission(run, key) {
+    const [rows] = await Promise.all([companies(), runs(), health()]);
+    const company = rows?.find(c => c.canonical_key === key);
+    const v = company?.latest_verdict;
+    if (run.status === "failed" || run.companies_failed) {
+      submissionStatus("Analysis failed. Check the company and website, then try again.", "error");
+      return;
+    }
+    if (!v || (run.companies_processed && v.run_id !== run.id)) {
+      submissionStatus("Could not load the result. Refresh the company list to check its status.", "error");
+      return;
+    }
+    const synced = run.status === "completed" && v.synced_to_sheet_at;
+    const note = synced ? (state.demo ? "Saved to demo CSV." : "Saved to Google Sheets.") : "Sheet sync pending. You can download Excel now.";
+    $("company-form").reset();
+    submissionStatus(company.name + " · " + fits[v.fit_call] + " · " + v.confidence + "% confidence · " +
+      (run.companies_processed ? "" : "Existing result. ") + note, synced ? "done" : "");
+    if (!drawer.open && !modal.open && state.tab === "companies") openCompany(company.id);
+  }
+  function poll(id, key = null) {
     if (state.poll) return;
     state.poll = id; controls();
+    let retries = 0;
     async function check() {
       try {
         const r = await api("runs/" + id);
-        if (["queued", "running"].includes(r.status)) { setTimeout(check, 3000); return; }
+        if (["queued", "running"].includes(r.status)) {
+          retries = 0;
+          if (key) submissionStatus("Checking public sources and assessing fit. This can take a minute.");
+          setTimeout(check, 3000); return;
+        }
+        if (key) {
+          await showSubmission(r, key);
+          state.submitting = false; state.poll = null; controls(); return;
+        }
         notify("Run " + label(r.status) + " · " + r.companies_processed + " analyzed · " + r.sheet_rows_updated + " synced" + (r.companies_failed ? " · " + r.companies_failed + " failed" : ""), r.status !== "completed");
         if (r.trigger_type === "excel_upload" && r.companies_skipped)
           notify(r.companies_processed + " analyzed. " + r.companies_skipped + " pending. Upload the same file again to continue.", true);
         state.poll = null; controls(); refresh();
-      } catch { state.poll = null; controls(); notify("Check Pipeline Runs for the latest status.", true); }
+      } catch {
+        if (++retries <= 2) { setTimeout(check, 3000); return; }
+        state.submitting = false; state.poll = null; controls();
+        if (key) submissionStatus("Connection lost. Check Pipeline Runs for the latest status.", "error");
+        else notify("Check Pipeline Runs for the latest status.", true);
+      }
     }
-    setTimeout(check, 2300);
+    setTimeout(check, key ? 900 : 2300);
   }
+  $("company-form").oninput = () => submissionStatus("");
+  $("company-form").onsubmit = async e => {
+    e.preventDefault();
+    if ($("submit-company").disabled) return;
+    const name = $("company-name").value.trim(), website_url = $("company-website").value.trim();
+    if (!name || !website_url) return submissionStatus("Enter a company name and website.", "error");
+    state.busy = state.submitting = true; controls();
+    submissionStatus("Checking the website and looking for an existing result…");
+    try {
+      const r = await api("companies/submit", { method: "POST", body: JSON.stringify({ name, website_url }) });
+      poll(r.run_id, r.canonical_key);
+    } catch (err) {
+      state.submitting = false; submissionStatus(err.message, "error");
+    } finally { state.busy = false; controls(); }
+  };
   $("run-pipeline-btn").onclick = async () => {
     state.busy = true; controls();
     try {
@@ -356,6 +430,9 @@
     state.checked = 0; const b = $("refresh-btn"); b.disabled = true; b.classList.add("spin"); await refresh(); b.disabled = false; b.classList.remove("spin");
   };
   $("include-idle").onchange = renderRuns;
+  const compact = window.matchMedia("(max-width: 935px)");
+  function searchHint() { $("search-input").placeholder = compact.matches ? "Search" : "Search companies or domains"; }
+  compact.addEventListener("change", searchHint); searchHint();
   for (const id of ["fit-filter", "track-filter", "include-tests", "search-input"]) $(id).oninput = renderCompanies;
   setInterval(() => { if (!document.hidden && !state.busy && !state.poll && !document.querySelector("dialog[open]")) refresh(); }, 30000);
   refresh();

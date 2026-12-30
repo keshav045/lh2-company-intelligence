@@ -2,7 +2,13 @@
 
 An autonomous, fault-tolerant company-intelligence pipeline built for the **LH2 AI Labs — Founder's Office (Automation Intern)** application task.
 
-Companies enter through a Google Sheet. Without a restart, the pipeline discovers new or changed rows, enriches each company using **real Playwright headless Chromium automation** plus four independent keyless public APIs, stores raw audit trails in **PostgreSQL**, generates a **grounded structured verdict** with deterministic citation verification and confidence capping, and syncs the verdict back into the Google Sheet using Google Service Account authentication.
+Enter a company on the dashboard or add a row in Google Sheets. The pipeline collects evidence with **Playwright Chromium** and four public APIs, stores an audit trail in **PostgreSQL**, checks citations, caps confidence based on the evidence, and writes the verdict back to Google Sheets.
+
+## Check a company
+
+1. Open the [live dashboard](https://lh2-company-intel-agent-b3sh.onrender.com/). Enter the **Company name** and **Website** and select **Run analysis**. Only submit public information.
+2. New domains get a Sheet row and an immediate analysis. An existing domain keeps its original Sheet inputs and reuses its assessment when unchanged. The results panel shows the fit, confidence, reasoning, evidence and sync status.
+3. Choose **Download Excel** for that company or **Export Excel** above the table for all matching companies. The workbook includes **Companies** and **Evidence** sheets. The scheduled pipeline continues to process edits made directly in Google Sheets.
 
 ## Project video demo
 
@@ -185,7 +191,7 @@ docker compose -p lh2intel -f docker-compose.yml -f docker-compose.key-file.yml 
 2. Set `GROQ_API_KEY`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON` and a random `TRIGGER_API_KEY` as private environment variables. Match the tab name. The Blueprint runs a single worker, limits batches to eight and polls every 10 minutes while awake.
 3. Verify `/api/health`, `/api/sheets/status` and one complete row. A health response verifies the database and reports configuration. It cannot prove live model access or Sheet edit permissions.
 4. Set the repository Actions variable `APP_BASE_URL` to the HTTPS origin and the Actions secret `TRIGGER_API_KEY` to the same private value as the service. The [scheduled workflow](.github/workflows/pipeline-cron.yml) runs every 30 minutes on the default branch. Without an origin the job is skipped. It requires Google Sheets and a configured model, rejects demo CSV, retries busy responses and checks the authenticated run ID through completion. A partial run produces a warning. Check the synced count and the Sheet itself.
-5. Render defaults to `REQUIRE_TRIGGER_KEY=true`. Visitors can inspect results and add companies through the separately shared Sheet. POST requests need `X-Trigger-Key`. The dashboard hides edit controls. In a local, open setup the dashboard allows rate-limited analyses, uploads and regular triggers. A forced batch always requires the key.
+5. Render uses `REQUIRE_TRIGGER_KEY=true` for batch runs, uploads, direct analysis and refreshes. The separate public form accepts only a name and public website. It can append a row and consume model quota. The default limits are 10 submissions per IP and 20 across the worker per hour. These in-memory limits reset on restart. Set `DASHBOARD_SUBMISSIONS_ENABLED=false` alongside `REQUIRE_TRIGGER_KEY=true` for a read-only dashboard. Excel downloads only include dashboard results and citations.
 
 The optional Space packager prepares an allowlisted runtime. Its publish path requires an externally reachable PostgreSQL URL and the same private trigger key as Actions. Avoid pointing deployments with separate databases at the same Sheet. They cannot coordinate their leases.
 
@@ -220,6 +226,8 @@ See [the four-minute walkthrough](DEMO.md) for a live run, failure recovery chec
 | `GET /api/stats` | KPI rollups, fit counts, avg confidence, active run |
 | `GET /api/rubric` | Structured LH2 fit thesis & confidence cap table |
 | `GET /api/companies` | Filterable list (`?fit_call=`, `?fit_track=`, `?q=`) |
+| `POST /api/companies/submit` | Submit `name` and `website_url` for a targeted Sheet run. Returns HTTP 202 with the run ID, status URL and canonical key. |
+| `GET /api/export.xlsx` | Download the filtered dashboard or select one result with `?company_id=`. |
 | `GET /api/companies/{id}` | Full dossier: verdict, evidence, grounding adjustments, raw signals |
 | `POST /api/companies/analyze` | Analyze one company. Unchanged input returns the matching saved decision and original run ID unless `force=true`. |
 | `POST /api/companies/{id}/refresh` | Re-run enrichment & judgment for an existing company |

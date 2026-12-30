@@ -30,6 +30,8 @@ services:
         sync: false
       - key: REQUIRE_TRIGGER_KEY
         value: "true"
+      - key: DASHBOARD_SUBMISSIONS_ENABLED
+        value: "true"
       - key: EXPOSE_SHEET_URL
         value: "false"
       - key: FIT_PROFILE

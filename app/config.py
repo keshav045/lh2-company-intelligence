@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     stale_lock_minutes: int = Field(default=15, ge=2, le=120)
     manual_trigger_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
     analyze_rate_limit_per_hour: int = Field(default=10, ge=1, le=200)
+    dashboard_submissions_enabled: bool = True
 
     # Security
     trigger_api_key: str = ""

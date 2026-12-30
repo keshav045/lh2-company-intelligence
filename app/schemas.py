@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.utils.normalize import normalize_url
 
@@ -61,6 +63,34 @@ class VerifiedVerdict(BaseModel):
     prompt_version: str = "v1"
     latency_ms: int = 0
     raw_llm_output: str | None = None
+
+
+class CompanySubmission(BaseModel):
+    """Public worksheet input. Only the two visible fields are accepted."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=200)
+    website_url: str = Field(min_length=1, max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if value.startswith(("=", "+", "-", "@")) or not value.isprintable() or not any(c.isalnum() for c in value):
+            raise ValueError("Enter a company name in plain text.")
+        return value
+
+    @field_validator("website_url")
+    @classmethod
+    def validate_website(cls, value: str) -> str:
+        url = normalize_url(value)
+        parts = urlsplit(url or "")
+        host = parts.hostname or ""
+        if (
+            not url or len(url) > 500 or parts.port is not None
+            or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}", host)
+        ):
+            raise ValueError("Enter a public website such as example.com.")
+        return url
 
 
 class AnalyzeCompanyRequest(BaseModel):

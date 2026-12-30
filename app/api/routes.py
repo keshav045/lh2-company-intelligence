@@ -19,7 +19,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import desc, select
 
 from app.config import Settings, get_settings
@@ -37,6 +37,7 @@ from app.pipeline.orchestrator import (
 from app.schemas import (
     AnalyzeCompanyRequest,
     CompanyDetailOut,
+    CompanySubmission,
     CompanySummaryOut,
     RunOut,
     SignalOut,
@@ -44,9 +45,11 @@ from app.schemas import (
     VerdictOut,
 )
 from app.sheets.client import GoogleSheetsClient, parse_sheet_values
+from app.sheets.excel_export import export_results
 from app.sheets.excel_upload import MAX_UPLOAD_BYTES, parse_uploaded_spreadsheet
-from app.utils.normalize import extract_domain
+from app.utils.normalize import build_canonical_key, extract_domain
 from app.utils.rate_limit import GlobalCooldown, SlidingWindowRateLimiter
+from app.utils.url_safety import UnsafeURLError, validate_public_url
 
 logger = logging.getLogger(__name__)
 
@@ -54,11 +57,13 @@ router = APIRouter(prefix="/api")
 
 _trigger_cooldown = GlobalCooldown(cooldown_seconds=60)
 _analyze_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=3600)
+_submission_budget = SlidingWindowRateLimiter(max_requests=20, window_seconds=3600)
 
 
 def reset_rate_limiters() -> None:
     _trigger_cooldown.reset()
     _analyze_limiter.reset()
+    _submission_budget.reset()
 
 
 def _client_ip(request: Request) -> str:
@@ -153,6 +158,7 @@ async def health_check(
         "scheduler": scheduler.status() if scheduler else {"enabled": False, "running": False},
         "active_run_id": active_lock.run_id if active_lock else None,
         "require_trigger_key": settings.require_trigger_key,
+        "dashboard_submissions_enabled": settings.dashboard_submissions_enabled,
     }
 
 
@@ -284,6 +290,36 @@ async def list_companies(
         return out
 
 
+@router.get("/export.xlsx", response_class=Response)
+async def download_results(
+    company_id: str | None = None,
+    q: str = "",
+    fit_call: str | None = None,
+    fit_track: str | None = None,
+    include_tests: bool = False,
+) -> Response:
+    """Export either the selected company or the current dashboard filters."""
+    rows = await list_companies(fit_call=fit_call, fit_track=fit_track, status=None, q=None)
+    if company_id:
+        rows = [c for c in rows if c.id == company_id]
+        if not rows:
+            raise HTTPException(status_code=404, detail="Company not found.")
+    else:
+        needle = q.strip().lower()
+        rows = [
+            c for c in rows
+            if (include_tests or not (c.domain or "").endswith((".invalid", ".test", ".example")))
+            and needle in f"{c.name} {c.domain or ''}".lower()
+        ]
+    content = await asyncio.to_thread(export_results, rows)
+    filename = "company-fit.xlsx" if company_id else "company-intelligence.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
 @router.get("/companies/{company_id}", response_model=CompanyDetailOut)
 async def get_company_detail(company_id: str) -> CompanyDetailOut:
     redact = get_settings().require_trigger_key
@@ -379,6 +415,7 @@ async def _background_run(
     force: bool,
     retry_failed: bool,
     reserved_owner: str | None = None,
+    submission: tuple[str, str] | None = None,
 ) -> None:
     try:
         await run_pipeline(
@@ -388,6 +425,7 @@ async def _background_run(
             retry_failed=retry_failed,
             run_id=run_id,
             reserved_owner=reserved_owner,
+            submission=submission,
         )
     except RunAlreadyInProgressError as exc:
         _finish_interrupted_run(run_id, str(exc))
@@ -447,6 +485,52 @@ async def trigger_pipeline_run(
     trigger_type = "github_actions" if (authenticated and x_trigger_source == "github_actions") else (
         "dashboard" if x_trigger_source == "dashboard" else "manual_api"
     )
+    return _queue_sheet_run(background_tasks, settings, trigger_type, payload)
+
+
+@router.post("/companies/submit", status_code=202)
+async def submit_company(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    payload: CompanySubmission,
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Queue just one public domain. Visitors cannot force a run or provide notes."""
+    if not settings.dashboard_submissions_enabled:
+        raise HTTPException(status_code=403, detail="Company submissions are disabled.")
+    if not (settings.sheets_configured or settings.demo_csv_enabled) or not settings.llm_providers_configured:
+        raise HTTPException(status_code=503, detail="Company analysis is unavailable.")
+    if get_active_lock() is not None:
+        raise HTTPException(status_code=409, detail="Another analysis is running. Try again when it finishes.")
+
+    _analyze_limiter.max_requests = settings.analyze_rate_limit_per_hour
+    allowed, wait = _analyze_limiter.allow(_client_ip(request))
+    if not allowed:
+        raise HTTPException(status_code=429, detail=f"Submission limit reached. Try again in {wait}s.",
+                            headers={"Retry-After": str(wait)})
+    try:
+        await asyncio.to_thread(validate_public_url, payload.website_url)
+    except UnsafeURLError as exc:
+        raise HTTPException(status_code=422, detail="Check the website address. It must resolve to a public site.") from exc
+    allowed, wait = _submission_budget.allow("all")
+    if not allowed:
+        raise HTTPException(status_code=429, detail=f"Hourly dashboard limit reached. Try again in {wait}s.",
+                            headers={"Retry-After": str(wait)})
+    result = _queue_sheet_run(
+        background_tasks, settings, "company_form", TriggerRunRequest(),
+        submission=(payload.name, payload.website_url),
+    )
+    result["canonical_key"] = build_canonical_key(payload.name, payload.website_url)
+    return result
+
+
+def _queue_sheet_run(
+    background_tasks: BackgroundTasks,
+    settings: Settings,
+    trigger_type: str,
+    payload: TriggerRunRequest,
+    submission: tuple[str, str] | None = None,
+) -> dict[str, Any]:
     run_id = new_uuid()
 
     owner = reserve_run(settings, run_id)
@@ -471,6 +555,7 @@ async def trigger_pipeline_run(
             payload.force,
             payload.retry_failed,
             owner,
+            submission,
         )
     except Exception:
         release_pipeline_lock(owner)

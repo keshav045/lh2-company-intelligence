@@ -380,6 +380,39 @@ class GoogleSheetsClient:
         self._force_col_idx = _find_col(self._header_map, _FORCE_ALIASES)
         return rows
 
+    def ensure_company_row(self, name: str, website_url: str) -> SheetInputRow:
+        """Reuse the authoritative Sheet input or append one literal row under the run lease."""
+        key = build_canonical_key(name, website_url)
+
+        def find_row() -> SheetInputRow | None:
+            return next((r for r in self.read_company_rows() if r.canonical_key == key), None)
+
+        existing = find_row()
+        if existing:
+            return existing
+        company = _find_col(self._header_map, _COMPANY_ALIASES)
+        site = _find_col(self._header_map, _WEBSITE_ALIASES)
+        if company is None or site is None:
+            raise ValueError("Company Name and Website columns are required for dashboard submissions.")
+        cells = [""] * (max(company, site) + 1)
+        cells[company], cells[site] = name, website_url
+        ws = self._get_worksheet()
+        try:
+            _checked_write(lambda: ws.append_row(
+                cells, value_input_option="RAW", insert_data_option="INSERT_ROWS", table_range="A1"
+            ))
+        except LeaseLostError:
+            raise
+        except Exception:
+            # A timeout can follow a successful append. Never replay this non-idempotent write.
+            if committed := find_row():
+                return committed
+            raise
+        row = find_row()
+        if not row:
+            raise RuntimeError("Could not confirm the submitted company in the worksheet.")
+        return row
+
     def write_updates(self, updates: list[SheetWriteBack]) -> int:
         """Batch-write updates to the Google Sheet; returns number of rows updated."""
         if not updates:
