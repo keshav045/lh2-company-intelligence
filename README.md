@@ -4,6 +4,16 @@ An autonomous, fault-tolerant company-intelligence pipeline built for the **LH2 
 
 Companies enter through a Google Sheet. Without a restart, the pipeline discovers new or changed rows, enriches each company using **real Playwright headless Chromium automation** plus four independent keyless public APIs, stores raw audit trails in **PostgreSQL**, generates a **grounded structured verdict** with deterministic citation verification and confidence capping, and syncs the verdict back into the Google Sheet using Google Service Account authentication.
 
+## Project video demo
+
+**[Watch the demo (3:50)](https://raw.githubusercontent.com/keshav045/lh2-company-intelligence/main/docs/demo/lh2-company-intelligence.mp4)** · [Video file (MP4, 12 MB)](docs/demo/lh2-company-intelligence.mp4) · [English captions (SRT)](docs/demo/lh2-company-intelligence.srt)
+
+Follow Mistral AI from a new Google Sheets row to a scheduled analysis. See why two cited sources capped confidence at 68%, then match the dashboard run ID to the verdict written back to the Sheet.
+
+<a href="https://raw.githubusercontent.com/keshav045/lh2-company-intelligence/main/docs/demo/lh2-company-intelligence.mp4">
+  <img src="docs/demo/preview.jpg" width="640" alt="Watch Keshav Agarwal's demo of the LH2 Company Intelligence Agent">
+</a>
+
 ---
 
 ## Architecture

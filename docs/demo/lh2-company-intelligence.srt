@@ -1,0 +1,235 @@
+1
+00:00:00,950 --> 00:00:04,340
+This is a live walkthrough of the company intelligence agent.
+
+2
+00:00:05,820 --> 00:00:07,540
+The question behind it is simple.
+
+3
+00:00:07,600 --> 00:00:11,900
+Which companies are worth a conversation, and what evidence supports that decision?
+
+4
+00:00:14,400 --> 00:00:15,980
+Here’s the starting point.
+
+5
+00:00:16,200 --> 00:00:20,150
+The dashboard has two companies, Zoho and Anthropic,
+
+6
+00:00:20,160 --> 00:00:22,260
+with very different results.
+
+7
+00:00:22,900 --> 00:00:26,280
+For this test, we’re adding a third company, Mistral AI.
+
+8
+00:00:26,360 --> 00:00:29,200
+All we need is the company name and the website.
+
+9
+00:00:29,360 --> 00:00:31,350
+The agent fills in the rest.
+
+10
+00:00:32,320 --> 00:00:36,320
+This is row four of the live Google Sheet.
+
+11
+00:00:36,800 --> 00:00:41,680
+The two input cells are filled in, and the result columns are still empty.
+
+12
+00:00:42,540 --> 00:00:45,580
+Every ten minutes, a scheduled job checks for changes.
+
+13
+00:00:45,620 --> 00:00:49,900
+We’ll skip the wait and watch what happens when the next check picks up that new row.
+
+14
+00:00:50,530 --> 00:00:53,570
+The agent opens the public website in a real browser,
+
+15
+00:00:53,580 --> 00:00:56,090
+so it can read pages that use JavaScript.
+
+16
+00:00:56,270 --> 00:01:00,880
+It also checks hiring activity, open source projects, and community discussions.
+
+17
+00:01:01,100 --> 00:01:04,600
+If one source fails, the others can still provide evidence.
+
+18
+00:01:05,570 --> 00:01:08,240
+The fit rubric asks two questions.
+
+19
+00:01:08,380 --> 00:01:11,340
+Does this company build models or agents
+
+20
+00:01:11,380 --> 00:01:14,900
+that could benefit from better training data or evaluations?
+
+21
+00:01:15,300 --> 00:01:19,040
+And could the company itself supply specialist knowledge or data?
+
+22
+00:01:19,190 --> 00:01:21,380
+Those are two different ways to work with the team.
+
+23
+00:01:21,400 --> 00:01:25,330
+A company can qualify for either, both, or neither.
+
+24
+00:01:26,700 --> 00:01:29,600
+The scheduled run took about thirty seconds.
+
+25
+00:01:30,100 --> 00:01:34,980
+It saw three companies, skipped the two unchanged entries, and updated one row.
+
+26
+00:01:36,100 --> 00:01:38,990
+Now search for Mistral and open the result.
+
+27
+00:01:39,040 --> 00:01:42,600
+The agent sees a strong fit as a potential buyer.
+
+28
+00:01:44,840 --> 00:01:47,180
+Let’s check the evidence behind that call.
+
+29
+00:01:48,160 --> 00:01:52,750
+Mistral says it builds open-weight models that customers can customize.
+
+30
+00:01:53,050 --> 00:01:57,220
+The hiring data also showed four open roles related to data or evaluation.
+
+31
+00:01:57,250 --> 00:02:01,000
+That makes evaluation work a reasonable topic for a conversation.
+
+32
+00:02:02,720 --> 00:02:07,480
+The model proposes a verdict, and the server checks each quote against the text it collected.
+
+33
+00:02:07,540 --> 00:02:09,800
+It drops quotes it can’t trace.
+
+34
+00:02:09,880 --> 00:02:14,920
+It also limits the confidence score based on how many independent sources support the decision.
+
+35
+00:02:16,650 --> 00:02:19,400
+Here’s why the final score is 68 percent.
+
+36
+00:02:19,520 --> 00:02:21,810
+The model initially gave Mistral 90 percent,
+
+37
+00:02:21,840 --> 00:02:24,370
+but it cited only two independent sources.
+
+38
+00:02:24,520 --> 00:02:26,930
+The server applied the limit for two sources.
+
+39
+00:02:27,100 --> 00:02:32,300
+This score describes the strength of the evidence, not the chance of a sale.
+
+40
+00:02:33,740 --> 00:02:38,230
+The agent saves its evidence and verdict in a database before writing back to the Sheet.
+
+41
+00:02:38,530 --> 00:02:40,850
+That matters if the write fails.
+
+42
+00:02:41,020 --> 00:02:45,730
+On the next pass, it can use the saved result without asking the model to start over.
+
+43
+00:02:47,700 --> 00:02:51,450
+Look at the run ID on the right, then compare it with row four.
+
+44
+00:02:53,400 --> 00:02:55,550
+It’s the same ID in both places.
+
+45
+00:02:55,740 --> 00:02:59,580
+The Sheet now contains the verdict, the two citations,
+
+46
+00:02:59,600 --> 00:03:04,130
+and a follow-up question about which benchmarks Mistral plans to develop for its models.
+
+47
+00:03:05,630 --> 00:03:08,400
+There are two workflows in GitHub Actions.
+
+48
+00:03:08,740 --> 00:03:11,850
+One runs tests and builds the container on every push.
+
+49
+00:03:11,880 --> 00:03:16,200
+The other can start a run on a schedule or on demand.
+
+50
+00:03:16,240 --> 00:03:18,640
+This example was triggered manually.
+
+51
+00:03:19,650 --> 00:03:22,060
+One limitation is worth keeping in mind.
+
+52
+00:03:22,090 --> 00:03:24,800
+A job opening tells us that a team is hiring.
+
+53
+00:03:24,830 --> 00:03:27,080
+It can’t tell us whether they’re ready to buy.
+
+54
+00:03:27,750 --> 00:03:29,810
+That’s why the follow-up question matters.
+
+55
+00:03:29,880 --> 00:03:33,510
+It gives the reviewer a way to test the assumption before reaching out.
+
+56
+00:03:34,600 --> 00:03:36,830
+You can try this yourself in the shared Sheet.
+
+57
+00:03:36,970 --> 00:03:40,650
+Add a company name and its public website on a new row.
+
+58
+00:03:40,740 --> 00:03:44,420
+After the next scheduled check, open the company on the dashboard
+
+59
+00:03:44,490 --> 00:03:47,450
+and compare the verdict with the original sources.
